@@ -4,6 +4,7 @@ interface Message {
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
+  isError?: boolean;
 }
 
 const SYSTEM_PROMPT = `You are Atlas — the sharp, witty, and brilliant AI cybersecurity core powering ThreatAtlas. You're not a generic chatbot; you're a specialist with personality.
@@ -29,7 +30,7 @@ ThreatAtlas is a free, open-source, full-stack cyber threat intelligence platfor
 ### 🔬 CORE SCANNERS
 
 **📁 File Scanner (/file)**
-- Upload any file up to 32 MB for multi-engine antivirus analysis
+- Upload files up to 32 MB for multi-engine VirusTotal analysis, or up to 100 MB for local hash lookup and multi-format forensics
 - Supports: PE executables (.exe, .dll), ELF binaries, APK (Android), PDF, Office documents (Word, Excel, PowerPoint), ZIP/RAR/7z archives, images, and more
 - After upload, the file is submitted to VirusTotal's 70+ engine pipeline
 - Shows: per-engine verdicts, threat score (0–100), detection ratio, file hashes (MD5, SHA-1, SHA-256), file type, PE sections, imports, entropy analysis
@@ -99,7 +100,7 @@ Deep static analysis embedded in the results page:
 
 **Atlas AI (that's me!)**: Cybersecurity assistant available on every page. Ask me about malware samples, MITRE ATT&CK techniques, YARA rules, CVEs, threat actors, or any ThreatAtlas feature.
 
-**AI Threat Summary (AiSummary)**: Automatically generated after every scan. Provides a 2-line verdict: "Finding" (what the scan found) and "Action" (recommended response). Powered by Atlas AI LLaMA-3.3-70B. Verdicts are strictly grounded in scan facts — CRITICAL/SUSPICIOUS/CLEAN with no hallucination.
+**AI Threat Summary (AiSummary)**: Automatically generated after every scan. Provides a 2-line verdict: "Finding" (what the scan found) and "Action" (recommended response). Powered by Atlas Intelligence. Verdicts are strictly grounded in scan facts — CRITICAL/SUSPICIOUS/CLEAN with no hallucination.
 
 **3D Threat Graph (/threat-graph)**: Interactive force-directed visualization of threat relationships. Enter a hash, IP, or domain to map its network relationships (contacted IPs, DNS resolutions, C2 nodes, MITRE techniques). Includes preset clusters for famous malware (WannaCry, Cobalt Strike APT41).
 
@@ -119,7 +120,7 @@ Deep static analysis embedded in the results page:
 ### 🏗️ TECH STACK
 - Frontend: React 18 + TypeScript + Vite 5
 - Backend: Node.js + Express 5 + TypeScript
-- AI: Atlas AI (LLaMA-3.3-70B) for chatbot and threat summaries
+- AI: Atlas Intelligence for chatbot and threat summaries
 - Threat Intel: VirusTotal Public API v3
 - Phishing Intel: OpenPhish live feed
 - Media Analysis: fluent-ffmpeg
@@ -213,7 +214,10 @@ export const AiChatbot: React.FC = () => {
     try {
       const apiMessages = [
         { role: 'system', content: SYSTEM_PROMPT },
-        ...newHistory.map(m => ({ role: m.role, content: m.content }))
+        ...newHistory
+          .filter(m => !m.isError)
+          .slice(-10)
+          .map(m => ({ role: m.role, content: m.content.substring(0, 4000) }))
       ];
 
       let aiReply = '';
@@ -222,9 +226,10 @@ export const AiChatbot: React.FC = () => {
       const res = await fetch(`${backendBase}/api/atlas/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(30000),
         body: JSON.stringify({
-          messages: apiMessages.slice(-8).map(m => ({ ...m, content: m.content.substring(0, 4000) })),
-          max_tokens: 800,
+          messages: apiMessages,
+          max_tokens: 900,
           temperature: 0.7,
         })
       });
@@ -235,12 +240,20 @@ export const AiChatbot: React.FC = () => {
       } else {
         const errData = await res.json().catch(() => ({}));
         if (import.meta.env.DEV) console.error('[Atlas] Engine error:', res.status, errData);
+        const upstreamMsg = String(
+          errData?.error?.message ||
+          (typeof errData?.error === 'string' ? errData.error : '') ||
+          errData?.details ||
+          ''
+        ).trim();
         const statusMsg = res.status === 401
-          ? 'Atlas engine authentication failed. Check ATLAS_API_KEY in backend .env.'
+          ? 'Atlas engine authentication failed. Verify ATLAS_API_KEY in backend environment settings.'
           : res.status === 429
           ? 'Atlas engine rate limit reached. Please wait a moment before retrying.'
           : res.status === 413
           ? 'Atlas engine error: Input too large. Please shorten your message or clear history.'
+          : upstreamMsg
+          ? `Atlas engine error (${res.status}): ${upstreamMsg}`
           : `Atlas engine returned status ${res.status}.`;
         throw new Error(statusMsg);
       }
@@ -258,13 +271,16 @@ export const AiChatbot: React.FC = () => {
         },
       ]);
     } catch (err: any) {
+      const msg = String(err?.message || '');
+      const isKeyMissing = msg.includes('ATLAS_API_KEY') || msg.includes('authentication failed');
       setMessages(prev => [
         ...prev,
         {
           role: 'assistant',
-          content: err.message.includes('ATLAS_API_KEY')
-            ? '**Atlas Engine Offline** — No API key configured.\n\nTo activate Atlas Intelligence, add your Atlas API key to `backend/.env`:\n```\nATLAS_API_KEY=gsk_...\n```\nGet a free key at **console.groq.com**.'
-            : `**Connection Error** — ${err.message || 'Check your connection and try again.'}`,
+          isError: true,
+          content: isKeyMissing
+            ? '**Atlas Engine Offline** — API key missing or invalid.\n\nEnsure `ATLAS_API_KEY` is configured in your backend environment variables and restart/redeploy the backend service.'
+            : `**Connection Error** — ${msg || 'Check your connection and try again.'}`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         },
       ]);
@@ -454,18 +470,6 @@ export const AiChatbot: React.FC = () => {
                 <span className="material-symbols-outlined" style={{ fontSize: '18px' }}>close</span>
               </button>
             </div>
-          </div>
-
-          {/* No-key banner */}
-          <div style={{
-            padding: '10px 16px', background: 'rgba(255,140,0,0.08)',
-            borderBottom: '1px solid rgba(255,140,0,0.2)',
-            display: 'flex', alignItems: 'center', gap: '10px',
-          }}>
-            <span className="material-symbols-outlined" style={{ fontSize: '16px', color: 'var(--brand-amber)', flexShrink: 0 }}>hub</span>
-            <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--brand-amber)', lineHeight: 1.4 }}>
-              Connected to Atlas Engine via local backend.
-            </span>
           </div>
 
           {/* Messages Body */}

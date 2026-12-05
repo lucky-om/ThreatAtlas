@@ -692,35 +692,119 @@ app.get('/api/vt/proxy', async (req, res) => {
 });
 
 // --- ATLAS AI PROXY ---
+let resolvedAtlasModel: string | null = null;
+const PREFERRED_GROQ_MODELS = [
+  'openai/gpt-oss-20b',
+  'openai/gpt-oss-120b',
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+];
+const EXCLUDED_GROQ_MODEL_RE = /whisper|guard|tts|orpheus|playai|embed|rerank|vision-preview/i;
+
+function isModelUnavailableError(status: number, data: any): boolean {
+  if (status !== 404 && status !== 400) return false;
+  const code = String(data?.error?.code || data?.code || '').toLowerCase();
+  const msg = String(data?.error?.message || data?.error || '').toLowerCase();
+  return (
+    code === 'model_not_found' ||
+    code === 'model_decommissioned' ||
+    msg.includes('does not exist') ||
+    msg.includes('decommissioned') ||
+    msg.includes('not found')
+  );
+}
+
+async function callGroqChat(
+  atlasKey: string,
+  model: string,
+  messages: Array<{ role: string; content: string }>,
+  maxTokens: number,
+  temperature: number
+) {
+  const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${atlasKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model,
+      messages,
+      max_tokens: maxTokens,
+      temperature,
+    }),
+    signal: AbortSignal.timeout(25000),
+  });
+  const data = await safeReadJson(response);
+  return { response, data };
+}
+
+async function discoverWorkingGroqModel(atlasKey: string, excludeModel: string): Promise<string | null> {
+  try {
+    const modelsRes = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { 'Authorization': `Bearer ${atlasKey}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!modelsRes.ok) return null;
+    const modelsJson = await safeReadJson(modelsRes);
+    const list: string[] = Array.isArray(modelsJson?.data)
+      ? modelsJson.data
+          .filter((m: any) => m?.id && m?.active !== false && !EXCLUDED_GROQ_MODEL_RE.test(String(m.id)))
+          .map((m: any) => String(m.id))
+      : [];
+    if (list.length === 0) return null;
+
+    for (const preferred of PREFERRED_GROQ_MODELS) {
+      if (preferred !== excludeModel && list.includes(preferred)) {
+        return preferred;
+      }
+    }
+    const candidate = list.find(id => id !== excludeModel);
+    return candidate || null;
+  } catch {
+    return null;
+  }
+}
+
 app.post('/api/atlas/chat', async (req, res) => {
-  const atlasKey = process.env.ATLAS_API_KEY || '';
+  const atlasKey = process.env.ATLAS_API_KEY || process.env.GROQ_API_KEY || '';
   if (!atlasKey) {
-    return res.status(401).json({ error: 'ATLAS_API_KEY not configured. Add it to backend .env file.' });
+    return res.status(401).json({ error: 'ATLAS_API_KEY not configured. Set it in backend environment variables.' });
   }
 
-  const { messages, max_tokens = 800, temperature = 0.7 } = req.body;
-  if (!messages || !Array.isArray(messages)) {
+  const { messages, max_tokens = 800, temperature = 0.7 } = req.body || {};
+  if (!messages || !Array.isArray(messages) || messages.length === 0) {
     return res.status(400).json({ error: 'messages array required' });
   }
 
-  try {
-    console.log('[Atlas Proxy] Chat request ->', messages.length, 'messages');
-    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${atlasKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'llama-3.3-70b-versatile',
-        messages,
-        max_tokens,
-        temperature,
-      }),
-      signal: AbortSignal.timeout(25000),
-    });
+  const cleanMessages = messages
+    .filter((m: any) => m && typeof m.role === 'string' && typeof m.content === 'string')
+    .map((m: any) => ({ role: m.role, content: m.content }));
 
-    const data = await safeReadJson(response);
+  if (cleanMessages.length === 0) {
+    return res.status(400).json({ error: 'At least one valid message with role and content is required' });
+  }
+
+  const safeMaxTokens = Math.min(Math.max(Number(max_tokens) || 800, 64), 2048);
+  const rawTemp = Number(temperature);
+  const safeTemp = Number.isFinite(rawTemp) ? Math.min(Math.max(rawTemp, 0), 2) : 0.7;
+
+  const envModel = (process.env.ATLAS_MODEL || '').trim();
+  const primaryModel = envModel || resolvedAtlasModel || 'openai/gpt-oss-20b';
+
+  try {
+    console.log(`[Atlas Proxy] Chat request -> ${cleanMessages.length} messages (model: ${primaryModel})`);
+    let { response, data } = await callGroqChat(atlasKey, primaryModel, cleanMessages, safeMaxTokens, safeTemp);
+
+    if (!response.ok && isModelUnavailableError(response.status, data)) {
+      const fallbackModel = await discoverWorkingGroqModel(atlasKey, primaryModel);
+      if (fallbackModel) {
+        console.warn(`[Atlas Proxy] Model "${primaryModel}" unavailable (${response.status}); falling back to "${fallbackModel}"`);
+        resolvedAtlasModel = fallbackModel;
+        ({ response, data } = await callGroqChat(atlasKey, fallbackModel, cleanMessages, safeMaxTokens, safeTemp));
+      }
+    }
+
     if (!response.ok) {
       console.error('[Atlas Proxy] Error:', response.status, data);
       return res.status(response.status).json(data);

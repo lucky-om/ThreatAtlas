@@ -13,7 +13,11 @@ export const AiSummary: React.FC<AiSummaryProps> = ({ threatData, type, onSummar
   const [action, setAction] = useState<string>('');
 
   useEffect(() => {
+    if (!threatData) return;
+
     let isMounted = true;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
 
     const generateShortSummary = async () => {
       setLoading(true);
@@ -63,20 +67,21 @@ Action: <1 sentence recommended security practice matching the ${verdict} verdic
 
         try {
           const backendBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
-            const res = await fetch(`${backendBase}/api/atlas/chat`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ messages: apiMessages, max_tokens: 300, temperature: 0.5 })
-            });
-            if (res.ok) {
-              const data = await res.json();
-              reply = data.choices?.[0]?.message?.content || '';
-              reply = reply.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
-            } else {
-              const errData = await res.json().catch(() => ({}));
-              if (import.meta.env.DEV) console.error('[Atlas] Summary error:', res.status, errData);
-            }
-          } catch (e) { if (import.meta.env.DEV) console.warn('[Atlas] Summary failed:', e); }
+          const res = await fetch(`${backendBase}/api/atlas/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({ messages: apiMessages, max_tokens: 600, temperature: 0.5 })
+          });
+          if (res.ok) {
+            const data = await res.json();
+            reply = data.choices?.[0]?.message?.content || '';
+            reply = reply.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
+          } else {
+            const errData = await res.json().catch(() => ({}));
+            if (import.meta.env.DEV) console.error('[Atlas] Summary error:', res.status, errData);
+          }
+        } catch (e) { if (import.meta.env.DEV) console.warn('[Atlas] Summary failed:', e); }
         if (reply) {
           if (reply.includes('Finding:') && reply.includes('Action:')) {
             const fMatch = reply.match(/Finding:\s*([^\n]+)/i);
@@ -107,9 +112,14 @@ Action: <1 sentence recommended security practice matching the ${verdict} verdic
 
     generateShortSummary();
 
-    return () => { isMounted = false; };
+    return () => {
+      isMounted = false;
+      clearTimeout(timeoutId);
+      controller.abort();
+    };
   }, [threatData, type, onSummaryReady]);
 
+  const isLoading = Boolean(threatData) && loading;
   const verdictColor = verdict === 'CRITICAL' ? '#ff2a5f' : verdict === 'SUSPICIOUS' ? '#fb923c' : 'var(--brand-amber)';
   const verdictBg = verdict === 'CRITICAL' ? 'rgba(255, 42, 95, 0.12)' : verdict === 'SUSPICIOUS' ? 'rgba(251, 146, 60, 0.12)' : 'rgba(0, 255, 163, 0.12)';
   const verdictBorder = verdict === 'CRITICAL' ? 'rgba(255, 42, 95, 0.3)' : verdict === 'SUSPICIOUS' ? 'rgba(251, 146, 60, 0.3)' : 'rgba(0, 255, 163, 0.3)';
@@ -144,7 +154,7 @@ Action: <1 sentence recommended security practice matching the ${verdict} verdic
           </div>
         </div>
 
-        {!loading && (
+        {!isLoading && (
           <span style={{
             background: verdictBg,
             border: `1px solid ${verdictBorder}`,
@@ -161,7 +171,7 @@ Action: <1 sentence recommended security practice matching the ${verdict} verdic
         )}
       </div>
 
-      {loading ? (
+      {isLoading ? (
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', color: 'var(--on-surface-3)', padding: '8px 0' }}>
           <span className="material-symbols-outlined spin" style={{ color: 'var(--brand)', fontSize: '18px' }}>sync</span>
           <span style={{ fontSize: '13px', fontFamily: 'var(--font-mono)' }}>Analyzing threat indicators...</span>
@@ -174,7 +184,7 @@ Action: <1 sentence recommended security practice matching the ${verdict} verdic
               {verdict === 'CLEAN' ? 'verified' : 'crisis_alert'}
             </span>
             <div style={{ fontSize: '13px', color: 'var(--on-surface-2)', lineHeight: 1.55 }}>
-              <strong style={{ color: 'var(--on-surface)' }}>Finding: </strong> {keyFinding}
+              <strong style={{ color: 'var(--on-surface)' }}>Finding: </strong> {keyFinding || 'Awaiting scan telemetry.'}
             </div>
           </div>
 
@@ -184,7 +194,7 @@ Action: <1 sentence recommended security practice matching the ${verdict} verdic
               bolt
             </span>
             <div style={{ fontSize: '13px', color: 'var(--on-surface-3)', lineHeight: 1.55 }}>
-              <strong style={{ color: 'var(--brand-amber)' }}>Action: </strong> {action}
+              <strong style={{ color: 'var(--brand-amber)' }}>Action: </strong> {action || 'Run a scan to generate remediation guidance.'}
             </div>
           </div>
         </div>
