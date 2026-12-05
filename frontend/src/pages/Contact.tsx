@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { SEO } from '../components/SEO';
 import { AnimatedTitle } from '../components/AnimatedTitle';
+import { getBackendBase } from '../services/api';
 import { motion } from 'framer-motion';
 
 export const Contact: React.FC = () => {
@@ -10,16 +11,38 @@ export const Contact: React.FC = () => {
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [submitted, setSubmitted] = useState(false);
+  const [ticketId, setTicketId] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const mailtoFallbackHref = `mailto:omp48095@gmail.com?subject=${encodeURIComponent(
+    `[ThreatAtlas - ${category}] ${subject || 'Support Inquiry'}`
+  )}&body=${encodeURIComponent(
+    `From: ${name} (${email})\nCategory: ${category}\n\n${message}`
+  )}`;
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !email || !message) return;
+    if (!name.trim() || !email.trim() || !message.trim()) return;
     setSending(true);
-    setTimeout(() => {
-      setSending(false);
+    setSubmitError(null);
+    try {
+      const res = await fetch(`${getBackendBase()}/api/contact`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, email, category, subject, message }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Submission failed (HTTP ${res.status})`);
+      }
+      setTicketId(data.ticketId || null);
       setSubmitted(true);
-    }, 600);
+    } catch (err: any) {
+      setSubmitError(err.message || 'Backend unavailable — use the direct email option below.');
+    } finally {
+      setSending(false);
+    }
   };
 
   const resetForm = () => {
@@ -28,6 +51,8 @@ export const Contact: React.FC = () => {
     setCategory('general');
     setSubject('');
     setMessage('');
+    setTicketId(null);
+    setSubmitError(null);
     setSubmitted(false);
   };
 
@@ -74,16 +99,30 @@ export const Contact: React.FC = () => {
                   <span className="material-symbols-outlined" style={{ fontSize: '32px' }}>check_circle</span>
                 </div>
                 <h3 className="font-headline-sm text-on-surface" style={{ marginBottom: '8px' }}>Message Received!</h3>
-                <p className="font-body-md text-on-surface-variant" style={{ marginBottom: '24px' }}>
+                <p className="font-body-md text-on-surface-variant" style={{ marginBottom: '16px' }}>
                   Thank you for reaching out. Your ticket has been logged and our team will review it shortly.
                 </p>
-                <button
-                  onClick={resetForm}
-                  className="btn-primary"
-                  style={{ padding: '10px 24px', fontSize: '13px' }}
-                >
-                  Send Another Message
-                </button>
+                {ticketId && (
+                  <div style={{ marginBottom: '20px', fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--brand)', background: 'var(--brand-dim)', border: '1px solid var(--border-2)', borderRadius: '8px', padding: '8px 14px', display: 'inline-block' }}>
+                    Reference ID: {ticketId}
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
+                  <button
+                    onClick={resetForm}
+                    className="btn-primary"
+                    style={{ padding: '10px 24px', fontSize: '13px' }}
+                  >
+                    Send Another Message
+                  </button>
+                  <a
+                    href={mailtoFallbackHref}
+                    className="btn-secondary"
+                    style={{ padding: '10px 20px', fontSize: '12px', textDecoration: 'none' }}
+                  >
+                    Also Open in Mail Client
+                  </a>
+                </div>
               </div>
             ) : (
               <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -155,6 +194,15 @@ export const Contact: React.FC = () => {
                     style={{ width: '100%', padding: '14px 16px', fontSize: '13px', resize: 'vertical' }}
                   />
                 </div>
+
+                {submitError && (
+                  <div style={{ padding: '12px 14px', borderRadius: '8px', background: 'var(--danger-dim)', border: '1px solid var(--danger-border)', color: 'var(--danger)', fontFamily: 'var(--font-mono)', fontSize: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <span>{submitError}</span>
+                    <a href={mailtoFallbackHref} style={{ color: 'var(--brand)', textDecoration: 'underline' }}>
+                      Send directly via email client instead
+                    </a>
+                  </div>
+                )}
 
                 <button
                   type="submit"

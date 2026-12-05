@@ -97,7 +97,7 @@ export const NotFound: React.FC = () => {
         {/* Quick nav links */}
         <div style={{ marginTop: '48px', display: 'flex', gap: '24px', justifyContent: 'center', flexWrap: 'wrap' }}>
           {[
-            { to: '/', label: 'File Scanner', icon: 'upload_file' },
+            { to: '/file', label: 'File Scanner', icon: 'upload_file' },
             { to: '/url', label: 'URL Scanner', icon: 'link' },
             { to: '/about', label: 'About', icon: 'info' },
           ].map(link => (

@@ -201,9 +201,10 @@ export function analyzeWithPhishGuard(rawUrl: string): PhishGuardResult {
   const pathAndQuery = pathAndQueryArr.join('/');
   const [pathPart = '', queryPart = ''] = pathAndQuery.split('?');
 
-  const domainParts = domainOnly.split('.');
-  const tld = domainParts[domainParts.length - 1] || '';
-  const baseDomain = domainParts.slice(-2).join('.');
+  const isIpv4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(domainOnly);
+  const domainParts = domainOnly.split('.').filter(Boolean);
+  const tld = isIpv4 ? '' : (domainParts[domainParts.length - 1] || '');
+  const baseDomain = isIpv4 ? domainOnly : domainParts.slice(-2).join('.');
 
   let impersonatedBrand: string | null = null;
   let isHomograph = false;

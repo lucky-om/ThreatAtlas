@@ -163,7 +163,7 @@ export const Home: React.FC = () => {
               style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '24px' }}
             >
               {FEATURES.map((feature, i) => {
-                const isAi = feature.title === 'Atlas AI Copilot';
+                const isAi = feature.title === 'Atlas AI';
 
                 const cardContent = (
                   <div style={{ padding: '32px', height: '100%', display: 'flex', flexDirection: 'column' }}>

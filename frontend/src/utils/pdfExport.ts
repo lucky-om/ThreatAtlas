@@ -81,6 +81,10 @@ export async function generatePdfThreatReport(options: ExportReportOptions): Pro
     docForensics,
     archiveForensics,
     peForensics,
+    elfForensics,
+    apkForensics,
+    emailForensics,
+    pcapForensics,
     yaraMatches,
     webfoxResult,
     certInfo
@@ -92,13 +96,18 @@ export async function generatePdfThreatReport(options: ExportReportOptions): Pro
   let logoBase64: string | null = null;
   try {
     const res = await fetch('/images/logo.png');
-    const blob = await res.blob();
-    logoBase64 = await new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.readAsDataURL(blob);
-    });
-  } catch (e) {
+    if (res.ok) {
+      const blob = await res.blob();
+      if (blob.type.startsWith('image/')) {
+        logoBase64 = await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(blob);
+        });
+      }
+    }
+  } catch {
     if (import.meta.env.DEV) console.warn("Could not load logo for PDF watermark");
   }
 
@@ -570,9 +579,61 @@ export async function generatePdfThreatReport(options: ExportReportOptions): Pro
 
     renderCardKeyValue([
       ['ImpHash (Import Hash):', peInfo.imphash || 'N/A'],
-      ['Target Machine Type:', peInfo.machine_type || 'Windows x86/x64 Portable Executable'],
-      ['Entry Point Address:', peInfo.entry_point ? `0x${peInfo.entry_point.toString(16)}` : 'N/A'],
+      ['Target Machine Type:', peInfo.machine_type || peInfo.machineType || 'Windows x86/x64 Portable Executable'],
+      ['Entry Point Address:', peInfo.entry_point ? `0x${peInfo.entry_point.toString(16)}` : (peInfo.entryPoint || 'N/A')],
       ['PE Sections Breakdown:', sectionsStr]
+    ]);
+  }
+
+  // F2. Linux ELF Executable Forensics
+  if (elfForensics) {
+    renderSectionHeader('Linux ELF Binary & Security Mitigations', 'ELF-BIN');
+    renderCardKeyValue([
+      ['Architecture & Bitness:', `${elfForensics.architecture || 'x86_64'} (${elfForensics.bitness || '64-bit'})`],
+      ['Endianness & Type:', `${elfForensics.endianness || 'Little Endian'} - ${elfForensics.elfType || 'ELF'}`],
+      ['Entry Point:', elfForensics.entryPoint || 'N/A'],
+      ['Mitigations:', `NX: ${elfForensics.mitigations?.nx ? 'Yes' : 'No'} | PIE: ${elfForensics.mitigations?.pie ? 'Yes' : 'No'} | Canary: ${elfForensics.mitigations?.canary ? 'Yes' : 'No'} | RELRO: ${elfForensics.mitigations?.relro || 'None'}`],
+      ['Dynamic Libraries:', (elfForensics.dynamicLibraries || []).join(', ') || 'None']
+    ]);
+  }
+
+  // F3. Android APK Forensics
+  if (apkForensics) {
+    renderSectionHeader('Android APK Package & Permissions', 'APK');
+    const dangerousPerms = (apkForensics.permissions || [])
+      .filter((p: any) => p.risk === 'critical' || p.risk === 'dangerous')
+      .map((p: any) => p.name)
+      .join(', ') || 'None';
+    renderCardKeyValue([
+      ['Package Name:', `${apkForensics.packageName || 'Unknown'} (v${apkForensics.versionName || '1.0'})`],
+      ['SDK Targets:', `Min ${apkForensics.minSdkVersion || 'N/A'} | Target ${apkForensics.targetSdkVersion || 'N/A'}`],
+      ['APK Threat Score:', `${apkForensics.threatScore ?? 0}/100 (${String(apkForensics.threatLevel || 'clean').toUpperCase()})`],
+      ['High-Risk Permissions:', dangerousPerms],
+      ['Extracted C2 Endpoints:', (apkForensics.c2Endpoints || []).join(', ') || 'None']
+    ]);
+  }
+
+  // F4. Email Forensics
+  if (emailForensics) {
+    renderSectionHeader('Email Header & Authentication Forensics', 'EMAIL');
+    renderCardKeyValue([
+      ['From / To:', `${emailForensics.from || 'N/A'} -> ${emailForensics.to || 'N/A'}`],
+      ['Subject:', emailForensics.subject || 'N/A'],
+      ['Auth Results:', `SPF: ${emailForensics.authResults?.spf || 'none'} | DKIM: ${emailForensics.authResults?.dkim || 'none'} | DMARC: ${emailForensics.authResults?.dmarc || 'none'}`],
+      ['Relay Hops:', `${emailForensics.hops?.length || 0} hop(s)`],
+      ['Extracted URLs:', (emailForensics.extractedUrls || []).join(', ') || 'None']
+    ]);
+  }
+
+  // F5. PCAP Network Forensics
+  if (pcapForensics) {
+    renderSectionHeader('Network PCAP Capture Forensics', 'PCAP');
+    renderCardKeyValue([
+      ['Capture Format:', pcapForensics.captureType || 'Libpcap'],
+      ['Packet Count / Duration:', `${pcapForensics.packetCount || 0} packets (${pcapForensics.duration || 'N/A'})`],
+      ['Cleartext Credentials:', pcapForensics.cleartextCredentialsDetected ? 'DETECTED' : 'None detected'],
+      ['Carved DNS Queries:', (pcapForensics.dnsQueries || []).join(', ') || 'None'],
+      ['Extracted Network IOCs:', (pcapForensics.extractedIocs || []).join(', ') || 'None']
     ]);
   }
 
@@ -605,17 +666,27 @@ export async function generatePdfThreatReport(options: ExportReportOptions): Pro
 
   // H. WebFox Recon & Security Headers (if URL/Domain)
   if (webfoxResult) {
-    if (webfoxResult.headers) {
+    const headerMap: Record<string, string> = {};
+    if (Array.isArray(webfoxResult.securityHeaders)) {
+      webfoxResult.securityHeaders.forEach((h: any) => {
+        if (h?.header && h.present) headerMap[h.header] = h.value || 'Configured';
+      });
+    }
+    const rawHeaders = webfoxResult.headers || webfoxResult.liveness?.headers || {};
+
+    if (Object.keys(headerMap).length > 0 || Object.keys(rawHeaders).length > 0 || typeof webfoxResult.headerSecurityScore === 'number') {
       renderSectionHeader('WebFox Recon: Security Headers & Transport Security', 'WEBFOX');
       renderCardKeyValue([
-        ['Strict-Transport-Security (HSTS):', webfoxResult.headers.hsts || 'Not Enabled'],
-        ['Content-Security-Policy (CSP):', webfoxResult.headers.csp ? 'Configured' : 'Missing / Insecure'],
-        ['X-Frame-Options (Clickjacking):', webfoxResult.headers.xFrameOptions || 'Missing'],
-        ['X-Content-Type-Options:', webfoxResult.headers.xContentTypeOptions || 'Missing'],
-        ['Server Software Telemetry:', webfoxResult.server || 'Protected / Hidden']
+        ['Header Security Score:', typeof webfoxResult.headerSecurityScore === 'number' ? `${webfoxResult.headerSecurityScore}%` : 'N/A'],
+        ['Strict-Transport-Security (HSTS):', headerMap['strict-transport-security'] || rawHeaders['strict-transport-security'] || webfoxResult.headers?.hsts || 'Not Enabled'],
+        ['Content-Security-Policy (CSP):', (headerMap['content-security-policy'] || rawHeaders['content-security-policy'] || webfoxResult.headers?.csp) ? 'Configured' : 'Missing / Insecure'],
+        ['X-Frame-Options (Clickjacking):', headerMap['x-frame-options'] || rawHeaders['x-frame-options'] || webfoxResult.headers?.xFrameOptions || 'Missing'],
+        ['X-Content-Type-Options:', headerMap['x-content-type-options'] || rawHeaders['x-content-type-options'] || webfoxResult.headers?.xContentTypeOptions || 'Missing'],
+        ['Edge WAF Detected:', webfoxResult.wafDetected || 'None Detected'],
+        ['Server Software Telemetry:', webfoxResult.serverBanner || webfoxResult.server || rawHeaders['server'] || 'Protected / Hidden']
       ]);
     }
-    
+
     if (Array.isArray(webfoxResult.dnsRecords) && webfoxResult.dnsRecords.length > 0) {
       renderSectionHeader('DNS Record Resolution', 'DNS');
       const dnsGrouped: Record<string, string[]> = {};
@@ -629,38 +700,50 @@ export async function generatePdfThreatReport(options: ExportReportOptions): Pro
       });
       if (dnsRows.length > 0) renderCardKeyValue(dnsRows);
     }
-    
-    if (Array.isArray(webfoxResult.ports) && webfoxResult.ports.length > 0) {
+
+    const openPortList = Array.isArray(webfoxResult.openPorts)
+      ? webfoxResult.openPorts
+      : Array.isArray(webfoxResult.ports)
+        ? webfoxResult.ports
+        : webfoxResult.ports && typeof webfoxResult.ports === 'object'
+          ? Object.entries(webfoxResult.ports).filter(([_, st]) => st === 'open').map(([p]) => p)
+          : [];
+    if (openPortList.length > 0) {
       renderSectionHeader('Discovered Open Ports & Services', 'PORTS');
-      const portsRow = webfoxResult.ports.map((p: any) => typeof p === 'object' ? `${p.port} (${p.service})` : String(p)).join(' | ');
+      const portsRow = openPortList.map((p: any) => typeof p === 'object' ? `${p.port} (${p.service})` : `Port ${p}`).join(' | ');
       renderCardKeyValue([['Exposed Ports:', portsRow]]);
     }
-    
+
     if (Array.isArray(webfoxResult.subdomains) && webfoxResult.subdomains.length > 0) {
       renderSectionHeader('Associated Subdomains Discovered', 'SUBDOMAINS');
       const subsRow = webfoxResult.subdomains.slice(0, 50).join(' | ') + (webfoxResult.subdomains.length > 50 ? ' ... (+more)' : '');
       renderCardKeyValue([[`Total Subdomains (${webfoxResult.subdomains.length}):`, subsRow]]);
     }
-    
+
     if (webfoxResult.crawl) {
-      if (typeof webfoxResult.crawl.robots === 'string' || (Array.isArray(webfoxResult.crawl.sitemapUrls) && webfoxResult.crawl.sitemapUrls.length > 0)) {
+      const robotsRaw = typeof webfoxResult.crawl.robots === 'string'
+        ? webfoxResult.crawl.robots
+        : webfoxResult.crawl.robots?.raw;
+      const sitemapUrls = webfoxResult.crawl.sitemapUrls || webfoxResult.crawl.sitemap?.urls || [];
+
+      if (typeof robotsRaw === 'string' || (Array.isArray(sitemapUrls) && sitemapUrls.length > 0)) {
         renderSectionHeader('Spider / Crawler Discoveries', 'SPIDER');
         renderCardKeyValue([
-          ['Sitemap URLs Found:', webfoxResult.crawl.sitemapUrls?.length ? `${webfoxResult.crawl.sitemapUrls.length} links discovered in sitemap.xml` : 'None'],
-          ['Robots.txt Content:', webfoxResult.crawl.robots ? 'Discovered (See raw content)' : 'Not Found']
+          ['Sitemap URLs Found:', sitemapUrls.length ? `${sitemapUrls.length} links discovered in sitemap.xml` : 'None'],
+          ['Robots.txt Content:', robotsRaw ? 'Discovered (See raw content)' : 'Not Found']
         ]);
-        
-        if (typeof webfoxResult.crawl.robots === 'string') {
+
+        if (typeof robotsRaw === 'string' && robotsRaw.trim()) {
           doc.setFont('courier', 'normal');
           doc.setFontSize(7);
           doc.setTextColor(...THEME.textDim);
-          const lines = cleanPdfMultilineText(webfoxResult.crawl.robots).split('\n').slice(0, 30);
+          const lines = cleanPdfMultilineText(robotsRaw).split('\n').slice(0, 30);
           lines.forEach(line => {
             checkPageBreak(4);
             doc.text(line.slice(0, 110), margin + 4, cursorY);
             cursorY += 3.5;
           });
-          if (webfoxResult.crawl.robots.split('\n').length > 30) {
+          if (robotsRaw.split('\n').length > 30) {
              doc.text('... (Truncated for PDF)', margin + 4, cursorY);
              cursorY += 4;
           }
@@ -671,13 +754,15 @@ export async function generatePdfThreatReport(options: ExportReportOptions): Pro
   }
 
   // I. Certificate Inspector
-  if (certInfo) {
+  const resolvedCert = certInfo || webfoxResult?.sslCert;
+  if (resolvedCert) {
     renderSectionHeader('X.509 SSL / TLS Certificate Inspector', 'SSL-TLS');
     renderCardKeyValue([
-      ['Certificate Subject:', cleanPdfText(certInfo.subject || 'Verified Subject')],
-      ['Issuing Authority (CA):', cleanPdfText(certInfo.issuer || 'Authoritative Certificate Authority')],
-      ['Cipher / Key Length:', cleanPdfText(certInfo.keyType || 'RSA 2048-bit (TLS 1.3 Strict Forward Secrecy)')],
-      ['SHA-256 Thumbprint:', cleanPdfText(certInfo.thumbprint || 'A3:F8:42:19:66:B1:09:DE:C2:55:10:44')]
+      ['Certificate Subject:', cleanPdfText(resolvedCert.commonName || resolvedCert.subject || 'Verified Subject')],
+      ['Issuing Authority (CA):', cleanPdfText(resolvedCert.issuer || 'Authoritative Certificate Authority')],
+      ['Validity Status:', typeof resolvedCert.isValid === 'boolean' ? (resolvedCert.isValid ? `Valid (${resolvedCert.daysLeft ?? '?'} days remaining)` : 'Invalid / Expired') : cleanPdfText(resolvedCert.keyType || 'Verified')],
+      ['Validity Window:', resolvedCert.validFrom && resolvedCert.validTo ? `${cleanPdfText(resolvedCert.validFrom)} -> ${cleanPdfText(resolvedCert.validTo)}` : 'N/A'],
+      ['Certificate Fingerprint:', cleanPdfText(resolvedCert.fingerprint || resolvedCert.thumbprint || 'N/A')]
     ]);
   }
 

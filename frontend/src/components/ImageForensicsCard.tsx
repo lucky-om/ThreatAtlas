@@ -12,7 +12,7 @@ import {
   MapPin,
   FileText
 } from 'lucide-react';
-import { getBackendBase } from '../services/api';
+import { getBackendBase, calculateFileSha256 } from '../services/api';
 import { ImageForensicsReport } from '../services/imageForensics';
 import StegoWorker from '../workers/stego.worker?worker';
 
@@ -67,11 +67,9 @@ export const ImageForensicsCard: React.FC<ImageForensicsCardProps> = ({ report, 
           if (import.meta.env.DEV) console.error("Backend EXIF parsing failed", err);
         }
 
-        // 2. Cryptographic Hashing (SHA-256)
+        // 2. Cryptographic Hashing (SHA-256 with non-HTTPS fallback)
         const arrayBuffer = await file.arrayBuffer();
-        const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+        const hashHex = await calculateFileSha256(file);
         if (isMounted) {
           setLocalHashes((prev) => ({ ...prev, sha256: hashHex }));
         }
@@ -88,6 +86,7 @@ export const ImageForensicsCard: React.FC<ImageForensicsCardProps> = ({ report, 
         // 4. Canvas RGB Analysis
         const img = new Image();
         const objectUrl = URL.createObjectURL(file);
+        img.onerror = () => URL.revokeObjectURL(objectUrl);
         img.onload = () => {
           if (canvasRef.current) {
             const ctx = canvasRef.current.getContext('2d');

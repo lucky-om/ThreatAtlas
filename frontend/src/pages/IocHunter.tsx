@@ -1,89 +1,32 @@
 import React, { useState, useCallback } from 'react';
-import { detectInputType } from '../services/api';
+import { getBackendBase, IocEntry, IocResult, parseIocInput, lookupIocVt } from '../services/api';
 import { SEO } from '../components/SEO';
-import { sanitizeInput } from '../utils/sanitize';
 import { PageHeader } from '../components/PageHeader';
 
-interface IocEntry {
-  ioc: string;
-  type: 'hash' | 'ip' | 'domain' | 'url' | 'unknown';
-}
-
-interface IocResult {
-  ioc: string;
-  type: string;
-  verdict: 'malicious' | 'suspicious' | 'clean' | 'unknown' | 'error';
-  maliciousEngines?: number;
-  totalEngines?: number;
-  lastAnalysis?: string;
-  tags?: string[];
-  urlhausStatus?: string;
-  mbStatus?: string;
-  error?: string;
-}
-
-function parseIocInput(raw: string): IocEntry[] {
-  return raw
-    .split('\n')
-    .map(l => sanitizeInput(l).toLowerCase())
-    .filter(l => l && !l.startsWith('#'))
-    .map(ioc => ({ ioc, type: detectInputType(ioc) }));
-}
-
-async function lookupVt(ioc: IocEntry): Promise<Partial<IocResult>> {
-  try {
-    let endpoint = '';
-    if (ioc.type === 'hash') endpoint = `https://www.virustotal.com/api/v3/files/${encodeURIComponent(ioc.ioc)}`;
-    else if (ioc.type === 'ip') endpoint = `https://www.virustotal.com/api/v3/ip_addresses/${encodeURIComponent(ioc.ioc)}`;
-    else if (ioc.type === 'domain') endpoint = `https://www.virustotal.com/api/v3/domains/${encodeURIComponent(ioc.ioc)}`;
-    else if (ioc.type === 'url') {
-      const b64 = btoa(ioc.ioc).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-      endpoint = `https://www.virustotal.com/api/v3/urls/${b64}`;
-    } else {
-      return { verdict: 'unknown', error: 'Unknown input type' };
-    }
-
-    const apiKey = import.meta.env.VITE_VT_API_KEY || '';
-    const headers = apiKey ? { 'x-apikey': apiKey } : undefined;
-
-    const res = await fetch(endpoint, { headers });
-    if (res.status === 404) return { verdict: 'unknown', error: 'Not found in VT database' };
-    if (!res.ok) return { verdict: 'error', error: `VT HTTP ${res.status}` };
-    const data = await res.json();
-    const stats = data?.data?.attributes?.last_analysis_stats || {};
-    const malicious = stats.malicious || 0;
-    const suspicious = stats.suspicious || 0;
-    const total = malicious + suspicious + (stats.harmless || 0) + (stats.undetected || 0);
-    const lastTs = data?.data?.attributes?.last_analysis_date;
-
-    return {
-      verdict: malicious > 0 ? 'malicious' : suspicious > 0 ? 'suspicious' : total > 0 ? 'clean' : 'unknown',
-      maliciousEngines: malicious + suspicious,
-      totalEngines: total,
-      tags: data?.data?.attributes?.tags || [],
-      lastAnalysis: lastTs ? new Date(lastTs * 1000).toLocaleDateString() : '—',
-    };
-  } catch (e: any) {
-    return { verdict: 'error', error: e.message };
+async function unwrapProxyJson(res: Response): Promise<any> {
+  const wrapper = await res.json();
+  if (wrapper && typeof wrapper.body === 'string') {
+    return JSON.parse(wrapper.body);
   }
+  return wrapper;
 }
 
 async function lookupUrlhaus(ioc: IocEntry): Promise<Partial<IocResult>> {
+  if (ioc.type !== 'url' && ioc.type !== 'domain' && ioc.type !== 'ip') return {};
   try {
     const endpoint = ioc.type === 'url' ? 'https://urlhaus-api.abuse.ch/v1/url/' : 'https://urlhaus-api.abuse.ch/v1/host/';
     const formData = new URLSearchParams();
     if (ioc.type === 'url') formData.append('url', ioc.ioc);
     else formData.append('host', ioc.ioc);
 
-    const backendBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
-    const res = await fetch(`${backendBase}/api/proxy?url=${encodeURIComponent(endpoint)}`, {
+    const res = await fetch(`${getBackendBase()}/api/proxy?url=${encodeURIComponent(endpoint)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: formData.toString(),
     });
     if (!res.ok) return {};
-    const data = await res.json();
-    return { urlhausStatus: data.query_status || '—' };
+    const data = await unwrapProxyJson(res);
+    return { urlhausStatus: data?.query_status || '—' };
   } catch {
     return {};
   }
@@ -95,16 +38,15 @@ async function lookupMalwareBazaar(ioc: IocEntry): Promise<Partial<IocResult>> {
     const formData = new URLSearchParams();
     formData.append('query', 'get_info');
     formData.append('hash', ioc.ioc);
-    
-    const backendBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
-    const res = await fetch(`${backendBase}/api/proxy?url=${encodeURIComponent('https://mb-api.abuse.ch/api/v1/')}`, {
+
+    const res = await fetch(`${getBackendBase()}/api/proxy?url=${encodeURIComponent('https://mb-api.abuse.ch/api/v1/')}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: formData.toString(),
     });
     if (!res.ok) return {};
-    const data = await res.json();
-    return { mbStatus: data.query_status || '—' };
+    const data = await unwrapProxyJson(res);
+    return { mbStatus: data?.query_status || '—' };
   } catch {
     return {};
   }
@@ -149,7 +91,7 @@ export const IocHunter: React.FC = () => {
       if (i > 0) await new Promise(r => setTimeout(r, 500));
 
       const [vtData, urlhausData, mbData] = await Promise.all([
-        lookupVt(ioc),
+        lookupIocVt(ioc),
         lookupUrlhaus(ioc),
         lookupMalwareBazaar(ioc),
       ]);
@@ -187,10 +129,12 @@ export const IocHunter: React.FC = () => {
     ]);
     const csv = [headers, ...rows].map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
+    const objectUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = objectUrl;
     a.download = `threatatlas-ioc-hunt-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   };
 
   const filteredResults = results.filter(r =>
@@ -220,7 +164,7 @@ export const IocHunter: React.FC = () => {
           description="Paste IPs, domains, URLs, or file hashes — cross-reference against multi-engine threat feeds simultaneously."
         />
 
-        <div style={{ display: 'grid', gridTemplateColumns: '380px 1fr', gap: '24px', alignItems: 'flex-start' }}>
+        <div className="ioc-layout">
 
           {/* Left — Input */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -297,7 +241,7 @@ export const IocHunter: React.FC = () => {
             {scanned && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 {/* Stats Row */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '12px' }}>
+                <div className="stats-four-grid">
                   {[
                     { label: 'Total', value: results.length, color: 'var(--primary)' },
                     { label: 'Malicious', value: maliciousCount, color: 'var(--secondary)' },
@@ -312,8 +256,8 @@ export const IocHunter: React.FC = () => {
                 </div>
 
                 {/* Filter + Export */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div style={{ display: 'flex', gap: '8px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                     {(['all', 'malicious', 'clean', 'unknown'] as const).map(f => (
                       <button
                         key={f}
@@ -383,7 +327,7 @@ export const IocHunter: React.FC = () => {
                               ) : '—'}
                             </td>
                             <td style={{ padding: '12px 16px' }}>
-                              <span className="font-code-sm" style={{ color: r.urlhausStatus === 'is_host' ? 'var(--secondary)' : 'var(--on-surface-variant)' }}>
+                              <span className="font-code-sm" style={{ color: (r.urlhausStatus === 'is_host' || r.urlhausStatus === 'ok') ? 'var(--secondary)' : 'var(--on-surface-variant)' }}>
                                 {r.urlhausStatus || '—'}
                               </span>
                             </td>

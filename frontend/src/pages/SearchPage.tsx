@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { isValidHash, isValidIp, detectInputType, scanUrl } from '../services/api';
 import { sanitizeInput, normalizeUrlForScan } from '../utils/sanitize';
@@ -8,19 +8,39 @@ import { BulkIocModule } from '../components/BulkIocModule';
 import { useScanHistory } from '../services/historyStore';
 import { PageReveal } from '../components/PageReveal';
 
+function getModifierError(query: string): string | null {
+  if (query.startsWith('imphash:') || query.startsWith('tag:')) {
+    return `Modifier search ("${query}") requires VirusTotal Enterprise Intelligence API. Enter a direct MD5/SHA-1/SHA-256 hash, IP, domain, or URL.`;
+  }
+  return null;
+}
 
 export const SearchPage: React.FC = () => {
   const navigate = useNavigate();
-  const [input, setInput] = useState('');
+  const [searchParams] = useSearchParams();
+  const initialQuery = searchParams.get('query') || searchParams.get('q') || '';
+  const [trackedQuery, setTrackedQuery] = useState(initialQuery);
+  const [input, setInput] = useState(initialQuery);
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => getModifierError(initialQuery));
   const [showBulk, setShowBulk] = useState(false);
   const { history } = useScanHistory();
+
+  if (initialQuery !== trackedQuery) {
+    setTrackedQuery(initialQuery);
+    setInput(initialQuery);
+    setError(getModifierError(initialQuery));
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = sanitizeInput(input).toLowerCase().trim();
     if (!clean) return;
+
+    if (clean.startsWith('imphash:') || clean.startsWith('tag:')) {
+      setError(`Modifier search ("${clean}") requires VirusTotal Enterprise API. Enter a direct file hash, IP, domain, or URL.`);
+      return;
+    }
 
     setIsLoading(true);
     setError(null);

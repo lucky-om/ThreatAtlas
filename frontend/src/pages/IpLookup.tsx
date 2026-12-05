@@ -10,6 +10,7 @@ import { SEO } from '../components/SEO';
 
 import { PageHeader } from '../components/PageHeader';
 import { CommunityCommentsCard } from '../components/CommunityCommentsCard';
+import { addScanHistoryItem } from '../services/historyStore';
 
 type Tab = 'SUMMARY' | 'DETECTION' | 'DETAILS' | 'RELATIONS' | 'COMMUNITY';
 
@@ -22,7 +23,7 @@ export const IpLookup: React.FC = () => {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [ipResult, setIpResult] = useState<NormalizedIp | null>(null);
+  const [ipResult, setIpResult] = useState<(NormalizedIp & { vtAvailable?: boolean }) | null>(null);
   const [scannedIp, setScannedIp] = useState<string>('');
   const [isCarrier, setIsCarrier] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>('SUMMARY');
@@ -45,11 +46,22 @@ export const IpLookup: React.FC = () => {
 
     try {
       const data = await lookupIpGeo(clean);
-      setIpResult(data as any);
+      setIpResult(data);
 
       // Check if carrier IP
       const carrierDetected = isTelecomCarrier(data?.asOwner || data?.network || '', data?.network || '');
       setIsCarrier(carrierDetected);
+
+      addScanHistoryItem({
+        id: data.ip || clean,
+        target: clean,
+        type: 'ip',
+        name: `${data.ip || clean} (${data.country || 'Unknown'})`,
+        verdict: data.verdict || ((data.stats?.malicious || 0) > 0 ? 'malicious' : 'clean'),
+        threatScore: data.stats?.malicious || 0,
+        maliciousCount: data.stats?.malicious || 0,
+        totalEngines: data.engines?.length || 0,
+      });
     } catch (err: any) {
       if (import.meta.env.DEV) console.error(err);
       setError(err.message || 'IP lookup failed. Please verify the IP address.');
@@ -94,7 +106,7 @@ export const IpLookup: React.FC = () => {
 
         {/* Search Card */}
         <div className="glass-card glass-card-accent animate-fade-in-up" style={{ padding: '28px', marginBottom: '32px' }}>
-          <form onSubmit={handleSubmit} style={{ display: 'flex', gap: '12px' }}>
+          <form onSubmit={handleSubmit} style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
             <input
               type="text"
               className="input-field font-data-mono"
@@ -105,7 +117,7 @@ export const IpLookup: React.FC = () => {
               autoCorrect="off"
               spellCheck="false"
               disabled={loading}
-              style={{ fontSize: '15px', padding: '16px', flex: 1, textTransform: 'lowercase' }}
+              style={{ fontSize: '15px', padding: '16px', flex: '1 1 260px', textTransform: 'lowercase' }}
             />
             <button
               type="submit"
@@ -160,6 +172,15 @@ export const IpLookup: React.FC = () => {
             {/* Carrier Banner if telecom carrier */}
             {isCarrier && (
               <CarrierIntelligenceCard ipData={ipResult} ip={scannedIp} />
+            )}
+
+            {ipResult.vtAvailable === false && (
+              <div className="glass-card" style={{ padding: '14px 18px', borderColor: 'var(--warn-border)', display: 'flex', alignItems: 'center', gap: '10px', background: 'var(--warn-dim)' }}>
+                <span className="material-symbols-outlined" style={{ color: 'var(--warn)', fontSize: '20px' }}>info</span>
+                <span className="font-code-sm text-on-surface-2">
+                  Geolocation resolved, but VirusTotal engine reputation is unavailable (missing or rate-limited VT_API_KEY in backend .env).
+                </span>
+              </div>
             )}
 
             {/* Tabs */}
@@ -226,7 +247,10 @@ export const IpLookup: React.FC = () => {
                     <div style={{ marginBottom: '24px' }}>
                       <div className="font-label-caps text-on-surface-variant" style={{ marginBottom: '8px' }}>Engine Detections</div>
                       <div className="font-data-mono" style={{ fontSize: '24px', color: (ipResult.stats?.malicious || 0) > 0 ? 'var(--secondary)' : 'var(--on-surface)' }}>
-                        {ipResult.stats?.malicious || 0} <span className="text-on-surface-variant" style={{ fontSize: '16px' }}>/ {(ipResult.stats?.malicious || 0) + (ipResult.stats?.undetected || 0) + (ipResult.stats?.harmless || 0)}</span>
+                        {ipResult.stats?.malicious || 0}{' '}
+                        <span className="text-on-surface-variant" style={{ fontSize: '16px' }}>
+                          / {(ipResult.stats?.malicious || 0) + (ipResult.stats?.suspicious || 0) + (ipResult.stats?.undetected || 0) + (ipResult.stats?.harmless || 0) + (ipResult.stats?.timeout || 0) || ipResult.engines?.length || 0}
+                        </span>
                       </div>
                     </div>
 
@@ -259,8 +283,14 @@ export const IpLookup: React.FC = () => {
             {/* DETAILS TAB */}
             {activeTab === 'DETAILS' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-                {ipResult.dnsRecords && ipResult.dnsRecords.length > 0 && (
+                {ipResult.dnsRecords && ipResult.dnsRecords.length > 0 ? (
                   <DnsRecordsCard records={ipResult.dnsRecords} />
+                ) : (
+                  <div className="glass-card animate-fade-in-up" style={{ padding: '40px', textAlign: 'center', color: 'var(--on-surface-variant)' }}>
+                    <span className="material-symbols-outlined" style={{ fontSize: '40px', marginBottom: '12px', display: 'block' }}>dns</span>
+                    <div className="font-headline-sm text-on-surface" style={{ marginBottom: '6px' }}>No Passive DNS Records Attached</div>
+                    <p className="font-code-sm text-on-surface-variant">Check the Relations tab for historical IP-to-domain resolutions.</p>
+                  </div>
                 )}
               </div>
             )}

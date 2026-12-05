@@ -1,74 +1,10 @@
 import React, { useState, useCallback } from 'react';
-import { detectInputType } from '../services/api';
-import { sanitizeInput } from '../utils/sanitize';
-
-interface IocEntry {
-  ioc: string;
-  type: 'hash' | 'ip' | 'domain' | 'url' | 'unknown';
-}
-
-export interface IocResult {
-  ioc: string;
-  type: string;
-  verdict: 'malicious' | 'suspicious' | 'clean' | 'unknown' | 'error';
-  maliciousEngines?: number;
-  totalEngines?: number;
-  lastAnalysis?: string;
-  tags?: string[];
-  error?: string;
-}
+import { IocResult, parseIocInput, lookupIocVt } from '../services/api';
 
 const SAMPLE_IOCS = `185.220.101.45
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 malware.example.com
 http://evil-phish.ru/steal.php`;
-
-function parseIocInput(raw: string): IocEntry[] {
-  return raw
-    .split('\n')
-    .map(l => sanitizeInput(l).toLowerCase())
-    .filter(l => l && !l.startsWith('#'))
-    .map(ioc => ({ ioc, type: detectInputType(ioc) }));
-}
-
-async function lookupVt(ioc: IocEntry): Promise<Partial<IocResult>> {
-  try {
-    let endpoint = '';
-    if (ioc.type === 'hash') endpoint = `https://www.virustotal.com/api/v3/files/${encodeURIComponent(ioc.ioc)}`;
-    else if (ioc.type === 'ip') endpoint = `https://www.virustotal.com/api/v3/ip_addresses/${encodeURIComponent(ioc.ioc)}`;
-    else if (ioc.type === 'domain') endpoint = `https://www.virustotal.com/api/v3/domains/${encodeURIComponent(ioc.ioc)}`;
-    else if (ioc.type === 'url') {
-      const b64 = btoa(ioc.ioc).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-      endpoint = `https://www.virustotal.com/api/v3/urls/${b64}`;
-    } else {
-      return { verdict: 'unknown', error: 'Unknown input type' };
-    }
-
-    const apiKey = import.meta.env.VITE_VT_API_KEY || '';
-    const headers = new Headers();
-    if (apiKey) headers.set('x-apikey', apiKey);
-
-    const res = await fetch(endpoint, { headers });
-    if (res.status === 404) return { verdict: 'unknown', error: 'Not found in VT database' };
-    if (!res.ok) return { verdict: 'error', error: `VT HTTP ${res.status}` };
-    const data = await res.json();
-    const stats = data?.data?.attributes?.last_analysis_stats || {};
-    const malicious = stats.malicious || 0;
-    const suspicious = stats.suspicious || 0;
-    const total = malicious + suspicious + (stats.harmless || 0) + (stats.undetected || 0);
-    const lastTs = data?.data?.attributes?.last_analysis_date;
-
-    return {
-      verdict: malicious > 0 ? 'malicious' : suspicious > 0 ? 'suspicious' : total > 0 ? 'clean' : 'unknown',
-      maliciousEngines: malicious + suspicious,
-      totalEngines: total,
-      tags: data?.data?.attributes?.tags || [],
-      lastAnalysis: lastTs ? new Date(lastTs * 1000).toLocaleDateString() : '—',
-    };
-  } catch (e: any) {
-    return { verdict: 'error', error: e.message };
-  }
-}
 
 export const BulkIocModule: React.FC = () => {
   const [rawInput, setRawInput] = useState(SAMPLE_IOCS);
@@ -87,7 +23,7 @@ export const BulkIocModule: React.FC = () => {
     const out: IocResult[] = [];
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
-      const vt = await lookupVt(entry);
+      const vt = await lookupIocVt(entry);
       const res: IocResult = {
         ioc: entry.ioc,
         type: entry.type,
@@ -181,8 +117,8 @@ export const BulkIocModule: React.FC = () => {
                   <td style={{ padding: '8px' }}>
                     <span style={{
                       padding: '2px 8px', borderRadius: '4px', fontFamily: 'var(--font-mono)', fontSize: '10px', fontWeight: 700,
-                      background: r.verdict === 'malicious' ? 'rgba(255,0,60,0.15)' : r.verdict === 'suspicious' ? 'rgba(245,158,11,0.15)' : 'rgba(0,255,163,0.15)',
-                      color: r.verdict === 'malicious' ? 'var(--secondary)' : r.verdict === 'suspicious' ? '#f59e0b' : 'var(--success)'
+                      background: r.verdict === 'malicious' ? 'rgba(255,0,60,0.15)' : r.verdict === 'suspicious' ? 'rgba(245,158,11,0.15)' : r.verdict === 'clean' ? 'rgba(0,255,163,0.15)' : 'rgba(148,163,184,0.15)',
+                      color: r.verdict === 'malicious' ? 'var(--secondary)' : r.verdict === 'suspicious' ? '#f59e0b' : r.verdict === 'clean' ? 'var(--success)' : 'var(--on-surface-variant)'
                     }}>
                       {r.verdict.toUpperCase()}
                     </span>

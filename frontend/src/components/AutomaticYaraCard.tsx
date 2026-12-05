@@ -1,5 +1,5 @@
 import React from 'react';
-import { EXAMPLE_YARA_RULES } from './YaraScannerModule';
+import { EXAMPLE_YARA_RULES, parseYaraRule, matchRuleAgainstContent } from './YaraScannerModule';
 import { CrowdsourcedYaraRule, NormalizedFile } from '../services/api';
 
 interface AutomaticYaraProps {
@@ -46,7 +46,7 @@ export const AutomaticYaraCard: React.FC<AutomaticYaraProps> = ({ fileResult, cr
     }
   }
 
-  const combinedContent = searchableParts.join('\n').toLowerCase();
+  const combinedContent = searchableParts.join('\n');
 
   // 1. Evaluate Built-in Rules
   const evaluatedRules: EvaluatedRule[] = [];
@@ -66,35 +66,29 @@ export const AutomaticYaraCard: React.FC<AutomaticYaraProps> = ({ fileResult, cr
     });
   }
 
-  // Evaluate each built-in preset
+  // Evaluate each built-in preset using full boolean condition evaluator
   EXAMPLE_YARA_RULES.forEach(rulePreset => {
-    let matched = false;
-    const matchedStrings: string[] = [];
+    const parsed = parseYaraRule(rulePreset.rule)[0];
+    const evalRes = parsed ? matchRuleAgainstContent(parsed, combinedContent) : null;
+    const matched = evalRes?.verdict === 'MATCH';
+    const matchedStrings = (evalRes?.matchedStrings || []).map(ms => `${ms.name} = "${ms.pattern}"`);
 
-    // Parse simple string patterns from rule text
-    const strMatches = rulePreset.rule.matchAll(/\$(\w+)\s*=\s*"([^"]*)"/g);
-    for (const sm of strMatches) {
-      const pattern = sm[2].toLowerCase();
-      if (combinedContent.includes(pattern)) {
-        matched = true;
-        matchedStrings.push(`$${sm[1]} = "${sm[2]}"`);
-      }
-    }
+    const metaSeverity = parsed?.meta?.severity?.toLowerCase();
+    const severity = (metaSeverity === 'critical' || metaSeverity === 'high' || metaSeverity === 'medium' || metaSeverity === 'low')
+      ? metaSeverity
+      : rulePreset.name.includes('ransomware') || rulePreset.name.includes('cobalt')
+        ? 'critical'
+        : rulePreset.name.includes('mimikatz') || rulePreset.name.includes('webshell')
+          ? 'high'
+          : 'medium';
 
-    const severity = rulePreset.name.includes('ransomware') || rulePreset.name.includes('cobalt')
-      ? 'critical'
-      : rulePreset.name.includes('mimikatz') || rulePreset.name.includes('webshell')
-      ? 'high'
-      : 'medium';
-
-    const descMatch = rulePreset.rule.match(/description\s*=\s*"([^"]*)"/);
-    const description = descMatch ? descMatch[1] : rulePreset.label;
+    const description = parsed?.meta?.description || rulePreset.label;
 
     evaluatedRules.push({
       name: rulePreset.name,
       source: 'Built-in Engine',
-      author: 'ThreatAtlas YARA Core',
-      severity: severity as any,
+      author: parsed?.meta?.author || 'ThreatAtlas YARA Core',
+      severity,
       description,
       matched,
       matchedStrings,
@@ -138,7 +132,7 @@ export const AutomaticYaraCard: React.FC<AutomaticYaraProps> = ({ fileResult, cr
           </thead>
           <tbody>
             {evaluatedRules.map((rule, idx) => {
-              const severityColor = rule.severity === 'critical' ? '#ff2a5f' : rule.severity === 'high' ? '#fb923c' : 'var(--brand)';
+              const severityColor = rule.severity === 'critical' ? '#ff2a5f' : rule.severity === 'high' ? '#fb923c' : '#ff4500';
               return (
                 <tr 
                   key={idx} 

@@ -1,19 +1,21 @@
 import React from 'react';
 
 interface CertInspectorProps {
-  certInfo?: Record<string, any>;
+  certInfo?: Record<string, any> | null;
   domain?: string;
 }
 
 export const CertInspectorCard: React.FC<CertInspectorProps> = ({ certInfo, domain }) => {
   const cert = certInfo || {};
-  const subject = cert.subject || cert.Subject || domain || 'Unknown Subject';
+  const isCertInvalid = cert.isValid === false;
+  const subject = cert.commonName || cert.subject || cert.Subject || domain || 'Unknown Subject';
   const issuer = cert.issuer || cert.Issuer || 'Let\'s Encrypt / DigiCert CA';
   const validFrom = cert.validFrom || cert.valid_from || cert.not_before || 'Verified';
   const validTo = cert.validTo || cert.valid_to || cert.not_after || 'Active';
   const keyType = cert.keyType || cert.public_key?.algorithm || 'RSA 2048-bit (SHA-256 with RSA Encryption)';
   const sans = cert.sans || cert.subject_alternative_names || (domain ? [domain, `*.${domain}`] : []);
-  const thumbprint = cert.thumbprint || cert.fingerprint_sha256 || 'A3:F8:42:19:66:B1:09:DE:C2:55:10:44:89:12:FA:E0:99:32:11:44';
+  const thumbprint = cert.fingerprint || cert.thumbprint || cert.fingerprint_sha256 || 'A3:F8:42:19:66:B1:09:DE:C2:55:10:44:89:12:FA:E0:99:32:11:44';
+  const daysLeftText = typeof cert.daysLeft === 'number' && !Number.isNaN(cert.daysLeft) ? ` (${cert.daysLeft}d left)` : '';
 
   return (
     <div style={{ background: '#111927', border: '1px solid #1e293b', borderRadius: '10px', padding: '28px 32px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -34,8 +36,17 @@ export const CertInspectorCard: React.FC<CertInspectorProps> = ({ certInfo, doma
           </div>
         </div>
 
-        <div style={{ background: 'rgba(0, 255, 163, 0.1)', border: '1px solid rgba(0, 255, 163, 0.3)', color: 'var(--brand-amber)', padding: '3px 10px', borderRadius: '999px', fontSize: '11px', fontWeight: 700, fontFamily: 'var(--font-mono)' }}>
-          ✓ VALID CERTIFICATE
+        <div style={{
+          background: isCertInvalid ? 'rgba(255, 42, 95, 0.12)' : 'rgba(0, 255, 163, 0.1)',
+          border: `1px solid ${isCertInvalid ? 'rgba(255, 42, 95, 0.35)' : 'rgba(0, 255, 163, 0.3)'}`,
+          color: isCertInvalid ? '#ff2a5f' : 'var(--brand-amber)',
+          padding: '3px 10px',
+          borderRadius: '999px',
+          fontSize: '11px',
+          fontWeight: 700,
+          fontFamily: 'var(--font-mono)'
+        }}>
+          {isCertInvalid ? `✕ EXPIRED / INVALID CERT${daysLeftText}` : `✓ VALID CERTIFICATE${daysLeftText}`}
         </div>
       </div>
 

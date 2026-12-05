@@ -1,5 +1,5 @@
 // VirusTotal API Service & Data Normalizers
-import { normalizeUrlForScan, sanitizeUrl } from '../utils/sanitize';
+import { normalizeUrlForScan, sanitizeUrl, sanitizeInput } from '../utils/sanitize';
 
 export interface EngineResult {
   engine: string;
@@ -222,7 +222,7 @@ function setCache<T>(key: string, data: T): T {
 // Low-level fetch wrapper — routes ALL VirusTotal requests through the backend proxy
 // to bypass browser CORS restrictions in production. The backend at /api/vt/proxy
 // forwards the request server-side to VirusTotal and returns the response.
-async function vtFetch<T>(path: string, options?: RequestInit): Promise<T> {
+export async function vtFetch<T = any>(path: string, options?: RequestInit): Promise<T> {
   const method = options?.method || 'GET';
   const cacheKey = `${method}:${path}`;
   if (method === 'GET') {
@@ -396,7 +396,7 @@ export async function fetchComments(type: 'domains' | 'ip_addresses' | 'files' |
 
 // ── Public API Methods ─────────────────────────────────────────────────────
 
-// Check IP geolocation and VT scan
+// Check IP geolocation and VT scan (degrades gracefully if VT is unavailable)
 export async function lookupIpGeo(query: string): Promise<NormalizedIp & { vtAvailable: boolean }> {
   const clean = query.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
   if (!clean) throw new ApiError('Invalid input.', 400);
@@ -413,18 +413,33 @@ export async function lookupIpGeo(query: string): Promise<NormalizedIp & { vtAva
     throw new ApiError(geo.message || 'Lookup failed. Try a plain IP address like 8.8.8.8.', 400);
   }
 
-  // threat scan results
-  const endpoint = isIp ? `/ip_addresses/${encodeURIComponent(geo.ip || clean)}` : `/domains/${encodeURIComponent(clean)}`;
-  const vtData = await vtFetch<any>(endpoint);
-  
-  // Fetch relations and comments concurrently
-  const [relations, comments] = await Promise.all([
-    fetchEntityRelations(isIp ? 'ip_addresses' : 'domains', geo.query || clean),
-    fetchComments(isIp ? 'ip_addresses' : 'domains', geo.query || clean)
-  ]);
+  const resolvedTarget = isIp ? (geo.query || clean) : clean;
+  const endpoint = isIp
+    ? `/ip_addresses/${encodeURIComponent(resolvedTarget)}`
+    : `/domains/${encodeURIComponent(clean)}`;
 
-  const vtAvailable = true;
+  let vtData: any = null;
+  let vtAvailable: boolean;
+  let relations: EntityRelations = {};
+  let comments: CommunityComment[] = [];
+
+  try {
+    vtData = await vtFetch<any>(endpoint);
+    vtAvailable = true;
+    const [rels, cmts] = await Promise.all([
+      fetchEntityRelations(isIp ? 'ip_addresses' : 'domains', resolvedTarget),
+      fetchComments(isIp ? 'ip_addresses' : 'domains', resolvedTarget),
+    ]);
+    relations = rels;
+    comments = cmts;
+  } catch {
+    vtAvailable = false;
+  }
+
   const normalized = isIp ? normalizeIpData(vtData, geo) : (normalizeDomainData(vtData) as any);
+  if (!isIp && !normalized.ip && geo.query) {
+    normalized.ip = geo.query;
+  }
   normalized.relations = relations;
   normalized.comments = comments;
 
@@ -439,11 +454,16 @@ export async function lookupIpGeo(query: string): Promise<NormalizedIp & { vtAva
 export function urlToBase64Id(url: string): string {
   const normalized = normalizeUrlForScan(url);
   try {
-    return btoa(unescape(encodeURIComponent(normalized)))
+    const bytes = new TextEncoder().encode(normalized);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary)
       .replace(/\+/g, '-')
       .replace(/\//g, '_')
       .replace(/=+$/, '');
-  } catch (_) {
+  } catch {
     return btoa(normalized).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   }
 }
@@ -577,17 +597,35 @@ export async function calculateFileSha256(file: File): Promise<string> {
   return sha256Fallback(buffer);
 }
 
-// Submit a file for scanning
-export async function scanFile(file: File): Promise<{ data: { id: string }, bypassVt?: boolean }> {
-  // 100MB hard limit for ThreatAtlas Engine
+// Submit a file for scanning (hash-first lookup up to 100 MB; upload to VT when <= 32 MB)
+export async function scanFile(
+  file: File
+): Promise<{ data: { id: string }; bypassVt?: boolean; hashFound?: boolean; sha256: string }> {
+  // 100 MB hard limit for ThreatAtlas Engine
   if (file.size > 100 * 1024 * 1024) {
-    throw new ApiError('File exceeds 100MB limit for the ThreatAtlas API.', 413);
+    throw new ApiError('File exceeds 100 MB limit for the ThreatAtlas Engine.', 413);
   }
-  
-  // VT only accepts <= 32MB on public API, bypass for larger files
+
+  const sha256 = await calculateFileSha256(file);
+
+  // Hash-first VT lookup: avoids re-uploading known files and supports >32 MB files if indexed
+  try {
+    await vtFetch<any>(`/files/${sha256}`);
+    return { data: { id: sha256 }, hashFound: true, sha256 };
+  } catch (err) {
+    // Only proceed to upload/local-bypass when not found or VT key isn't configured for large files
+    if (err instanceof ApiError && err.status === 429) {
+      throw err;
+    }
+  }
+
+  // VT public upload API caps at 32 MB — bypass upload for larger files so local forensics still run
   if (file.size > 32 * 1024 * 1024) {
-    // Return a mock ID that our polling mechanism can intercept to immediately resolve
-    return { data: { id: `MOCK_LARGE_FILE_${file.name}_${Date.now()}` }, bypassVt: true };
+    return {
+      data: { id: sha256 },
+      bypassVt: true,
+      sha256,
+    };
   }
 
   const form = new FormData();
@@ -597,12 +635,10 @@ export async function scanFile(file: File): Promise<{ data: { id: string }, bypa
   const backendBase = getBackendBase();
   const apiKey = import.meta.env.VITE_VT_API_KEY || '';
 
-  const res = await fetch(`${backendBase}/api/vt/files`, { 
-    method: 'POST', 
+  const res = await fetch(`${backendBase}/api/vt/files`, {
+    method: 'POST',
     body: form,
-    headers: {
-      'x-apikey': apiKey
-    }
+    headers: apiKey ? { 'x-apikey': apiKey } : undefined,
   });
 
   if (!res.ok) {
@@ -610,7 +646,8 @@ export async function scanFile(file: File): Promise<{ data: { id: string }, bypa
     throw new ApiError(errorData.error || errorData.message || 'File upload failed', res.status);
   }
 
-  return res.json();
+  const uploadJson = await res.json();
+  return { ...uploadJson, sha256 };
 }
 
 // Poll analysis progress with fast responsive intervals
@@ -734,11 +771,20 @@ export function isValidHash(hash: string): boolean {
 }
 
 export function isValidIp(ip: string): boolean {
-  const clean = ip.trim();
+  const clean = ip.trim().replace(/^\[|\]$/g, '');
   const v4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(clean) &&
-    clean.split('.').every(n => parseInt(n) <= 255);
-  const v6 = /^([0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}$/.test(clean);
-  return v4 || v6;
+    clean.split('.').every(n => {
+      const num = Number(n);
+      return num >= 0 && num <= 255;
+    });
+  if (v4) return true;
+  if (!clean.includes(':')) return false;
+  try {
+    const parsed = new URL(`http://[${clean}]`);
+    return Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
 }
 
 export function detectInputType(input: string): 'hash' | 'ip' | 'domain' | 'url' | 'unknown' {
@@ -992,4 +1038,61 @@ export function normalizeDomainData(data: any): NormalizedDomain {
     engines,
     lastSeen: attrs.last_analysis_date || 0
   };
+}
+
+export interface IocEntry {
+  ioc: string;
+  type: 'hash' | 'ip' | 'domain' | 'url' | 'unknown';
+}
+
+export interface IocResult {
+  ioc: string;
+  type: string;
+  verdict: 'malicious' | 'suspicious' | 'clean' | 'unknown' | 'error';
+  maliciousEngines?: number;
+  totalEngines?: number;
+  lastAnalysis?: string;
+  tags?: string[];
+  urlhausStatus?: string;
+  mbStatus?: string;
+  error?: string;
+}
+
+export function parseIocInput(raw: string): IocEntry[] {
+  return raw
+    .split('\n')
+    .map(l => sanitizeInput(l).toLowerCase())
+    .filter(l => l && !l.startsWith('#'))
+    .map(ioc => ({ ioc, type: detectInputType(ioc) }));
+}
+
+export async function lookupIocVt(ioc: IocEntry): Promise<Partial<IocResult>> {
+  try {
+    let vtPath = '';
+    if (ioc.type === 'hash') vtPath = `/files/${encodeURIComponent(ioc.ioc)}`;
+    else if (ioc.type === 'ip') vtPath = `/ip_addresses/${encodeURIComponent(ioc.ioc)}`;
+    else if (ioc.type === 'domain') vtPath = `/domains/${encodeURIComponent(ioc.ioc)}`;
+    else if (ioc.type === 'url') vtPath = `/urls/${urlToBase64Id(ioc.ioc)}`;
+    else return { verdict: 'unknown', error: 'Unknown input type' };
+
+    const data = await vtFetch<any>(vtPath);
+    const stats = data?.data?.attributes?.last_analysis_stats || {};
+    const malicious = stats.malicious || 0;
+    const suspicious = stats.suspicious || 0;
+    const total = malicious + suspicious + (stats.harmless || 0) + (stats.undetected || 0) + (stats.timeout || 0);
+    const lastTs = data?.data?.attributes?.last_analysis_date;
+
+    return {
+      verdict: malicious > 0 ? 'malicious' : suspicious > 0 ? 'suspicious' : total > 0 ? 'clean' : 'unknown',
+      maliciousEngines: malicious + suspicious,
+      totalEngines: total,
+      tags: data?.data?.attributes?.tags || [],
+      lastAnalysis: lastTs ? new Date(lastTs * 1000).toLocaleDateString() : '—',
+    };
+  } catch (e: any) {
+    if (e instanceof ApiError && e.status === 404) {
+      return { verdict: 'unknown', error: 'Not found in VT database' };
+    }
+    return { verdict: 'error', error: e?.message || 'VT lookup failed' };
+  }
 }

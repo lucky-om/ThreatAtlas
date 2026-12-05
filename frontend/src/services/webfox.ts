@@ -116,6 +116,17 @@ const WAF_SIGNATURES: Array<{ name: string; headers: string[]; cookies: string[]
 
 // (Removed local TECH_SIGNATURES and SENSITIVE_PATHS as they are now handled by the backend /api/webfox/fingerprint endpoint)
 
+// Helper to unwrap { headers, body } returned by /api/webfox/proxy
+async function fetchProxiedBody(targetUrl: string, timeoutMs = 8000): Promise<string> {
+  const backendBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+  const res = await fetch(`${backendBase}/api/webfox/proxy?url=${encodeURIComponent(targetUrl)}`, {
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`Proxy HTTP ${res.status}`);
+  const payload = await res.json();
+  return typeof payload?.body === 'string' ? payload.body : '';
+}
+
 // ── DoH DNS Resolver ───────────────────────────────────────────────────────────
 export async function resolveDnsRecords(domain: string): Promise<DnsRecord[]> {
   const records: DnsRecord[] = [];
@@ -131,8 +142,9 @@ export async function resolveDnsRecords(domain: string): Promise<DnsRecord[]> {
         if (Array.isArray(recs)) {
           for (const rec of recs) {
             records.push({
-              type: type,
+              type,
               value: typeof rec === 'string' ? rec : (rec.address || rec.value || JSON.stringify(rec)),
+              ttl: typeof rec === 'object' && rec !== null && typeof rec.ttl === 'number' ? rec.ttl : undefined,
             });
           }
         }
@@ -146,14 +158,14 @@ export async function resolveDnsRecords(domain: string): Promise<DnsRecord[]> {
 }
 
 // ── Multi-Source Subdomain Discovery ──────────────────────────────────────────
-// Ports WebFox subdomain.py: crt.sh + HackerTarget + AlienVault OTX + RapidDNS
+// Ports WebFox subdomain.py: crt.sh + HackerTarget + AlienVault OTX + CertSpotter + Anubis + ThreatMiner
 export async function discoverSubdomains(domain: string): Promise<string[]> {
   const cleanDomain = domain.replace(/^www\./, '').toLowerCase();
   const subSet = new Set<string>();
 
   const filterAndAdd = (sub: string) => {
     const clean = sub.trim().toLowerCase();
-    if (clean.endsWith(cleanDomain) && !clean.includes('*') && clean !== cleanDomain) {
+    if (clean.endsWith(`.${cleanDomain}`) && !clean.includes('*') && clean !== cleanDomain) {
       subSet.add(clean);
     }
   };
@@ -162,53 +174,39 @@ export async function discoverSubdomains(domain: string): Promise<string[]> {
     // Source 1: crt.sh Certificate Transparency
     (async () => {
       try {
-        const backendBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
         const targetUrl = `https://crt.sh/?q=%.${encodeURIComponent(cleanDomain)}&output=json`;
-        const res = await fetch(`${backendBase}/api/webfox/proxy?url=${encodeURIComponent(targetUrl)}`, {
-          signal: AbortSignal.timeout(12000),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data)) {
-            for (const item of data.slice(0, 100)) {
-              const nameVal: string = item.name_value || '';
-              nameVal.split('\n').forEach(filterAndAdd);
-            }
+        const body = await fetchProxiedBody(targetUrl, 12000);
+        const data = JSON.parse(body);
+        if (Array.isArray(data)) {
+          for (const item of data.slice(0, 150)) {
+            const nameVal: string = item.name_value || '';
+            nameVal.split('\n').forEach(filterAndAdd);
           }
         }
-      } catch { /* CORS or rate limit, continue */ }
+      } catch { /* rate limit or invalid json, continue */ }
     })(),
 
-    // Source 2: HackerTarget (hostsearch API — ported from WebFox)
+    // Source 2: HackerTarget (hostsearch API)
     (async () => {
       try {
-        const backendBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
         const targetUrl = `https://api.hackertarget.com/hostsearch/?q=${encodeURIComponent(cleanDomain)}`;
-        const res = await fetch(`${backendBase}/api/webfox/proxy?url=${encodeURIComponent(targetUrl)}`, {
-          signal: AbortSignal.timeout(6000),
-        });
-        if (res.ok) {
-          const text = await res.text();
-          for (const line of text.split('\n')) {
-            if (line.includes(',')) filterAndAdd(line.split(',')[0]);
-          }
+        const body = await fetchProxiedBody(targetUrl, 7000);
+        for (const line of body.split('\n')) {
+          if (line.includes(',')) filterAndAdd(line.split(',')[0]);
         }
       } catch { /* Rate limited or blocked */ }
     })(),
 
-    // Source 3: AlienVault OTX Passive DNS (ported from WebFox)
+    // Source 3: AlienVault OTX Passive DNS
     (async () => {
       try {
-        const backendBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
-        const res = await fetch(`${backendBase}/api/webfox/proxy?url=${encodeURIComponent(`https://otx.alienvault.com/api/v1/indicators/domain/${cleanDomain}/passive_dns`)}`, {
-          signal: AbortSignal.timeout(7000),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          for (const entry of (data?.passive_dns || [])) {
-            const hostname = entry?.hostname;
-            if (hostname) filterAndAdd(hostname);
-          }
+        const body = await fetchProxiedBody(
+          `https://otx.alienvault.com/api/v1/indicators/domain/${encodeURIComponent(cleanDomain)}/passive_dns`,
+          8000
+        );
+        const data = JSON.parse(body);
+        for (const entry of (data?.passive_dns || [])) {
+          if (entry?.hostname) filterAndAdd(entry.hostname);
         }
       } catch { /* Fallback */ }
     })(),
@@ -244,16 +242,11 @@ export async function discoverSubdomains(domain: string): Promise<string[]> {
     // Source 6: ThreatMiner
     (async () => {
       try {
-        const backendBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
         const targetUrl = `https://api.threatminer.org/v2/domain.php?q=${encodeURIComponent(cleanDomain)}&rt=5`;
-        const res = await fetch(`${backendBase}/api/webfox/proxy?url=${encodeURIComponent(targetUrl)}`, {
-          signal: AbortSignal.timeout(6000),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && Array.isArray(data.results)) {
-            data.results.forEach(filterAndAdd);
-          }
+        const body = await fetchProxiedBody(targetUrl, 7000);
+        const data = JSON.parse(body);
+        if (data && Array.isArray(data.results)) {
+          data.results.forEach(filterAndAdd);
         }
       } catch { /* Fallback */ }
     })(),
@@ -287,11 +280,13 @@ export async function lookupWhois(domain: string): Promise<WhoisRecord | undefin
         }
       }
 
-      // Convert name server string to array
+      // Convert name server string or array to array
       let nameservers: string[] = [];
       const nsRaw = data.nameServer || data.NameServer;
-      if (typeof nsRaw === 'string') {
-        nameservers = nsRaw.split('\n').map(n => n.trim()).filter(Boolean);
+      if (Array.isArray(nsRaw)) {
+        nameservers = nsRaw.map(n => String(n).trim()).filter(Boolean);
+      } else if (typeof nsRaw === 'string') {
+        nameservers = nsRaw.split(/[\n\s]+/).map(n => n.trim()).filter(Boolean);
       }
 
       return {
@@ -423,7 +418,7 @@ export async function runWebFoxRecon(targetUrlOrDomain: string): Promise<WebFoxR
       })
       .catch(() => undefined);
     
-    portsPromise = fetch(`${backendBase}/api/webfox/ports?host=${encodeURIComponent(cleanDomain)}`, { signal: AbortSignal.timeout(8000) })
+    portsPromise = fetch(`${backendBase}/api/webfox/ports?host=${encodeURIComponent(cleanDomain)}`, { signal: AbortSignal.timeout(12000) })
       .then((r: Response) => r.ok ? r.json() : undefined)
       .then(data => data?.ports)
       .catch(() => undefined);
@@ -441,20 +436,24 @@ export async function runWebFoxRecon(targetUrlOrDomain: string): Promise<WebFoxR
 
   // Analyze security headers obtained from liveness
   const defaultHeaderAudit = auditSecurityHeaders(liveness?.headers || {});
-    
+
   // Crawl JS secrets/robots
   const crawl = await runWebFoxCrawl(cleanDomain);
 
   let sslCert: SslCertInfo | undefined;
   if (tlsCert && !tlsCert.error) {
+    const validToMs = new Date(tlsCert.valid_to).getTime();
+    const daysLeft = Number.isNaN(validToMs)
+      ? 0
+      : Math.max(0, Math.floor((validToMs - Date.now()) / (1000 * 60 * 60 * 24)));
     sslCert = {
       issuer: tlsCert.issuer?.O || tlsCert.issuer?.CN || 'Unknown',
       commonName: tlsCert.subject?.CN || cleanDomain,
       validFrom: tlsCert.valid_from,
       validTo: tlsCert.valid_to,
-      daysLeft: Math.max(0, Math.floor((new Date(tlsCert.valid_to).getTime() - Date.now()) / (1000 * 60 * 60 * 24))),
+      daysLeft,
       fingerprint: tlsCert.fingerprint,
-      isValid: new Date(tlsCert.valid_to).getTime() > Date.now()
+      isValid: !Number.isNaN(validToMs) && validToMs > Date.now(),
     };
   }
 

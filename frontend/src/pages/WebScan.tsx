@@ -1,13 +1,13 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { SEO } from '../components/SEO';
-import { analyzeWithPhishGuard, PhishGuardResult } from '../services/phishguard';
+import { analyzePhishGuardLive, PhishGuardResult } from '../services/phishguard';
 import { runWebFoxRecon, WebFoxReconResult } from '../services/webfox';
 import { normalizeUrlForScan, sanitizeInput, isTelecomCarrier } from '../utils/sanitize';
 import { PhishGuardCard } from '../components/PhishGuardCard';
 import { WebFoxCard } from '../components/WebFoxCard';
 import { CarrierIntelligenceCard } from '../components/CarrierIntelligenceCard';
-import { lookupIpGeo, scanUrl, NormalizedIp } from '../services/api';
+import { isValidIp, lookupIpGeo, scanUrl, NormalizedIp } from '../services/api';
 import { PageHeader } from '../components/PageHeader';
 import { PageReveal } from '../components/PageReveal';
 
@@ -33,9 +33,11 @@ export const WebScan: React.FC = () => {
   const [ipResult, setIpResult] = useState<NormalizedIp | null>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'phishguard' | 'webfox' | 'dns' | 'whois' | 'ip'>('overview');
 
-  const executeUnifiedScan = useCallback(async (rawInput: string) => {
+  const executeUnifiedScan = useCallback(async (rawInput: string, modeOverride?: ScanMode) => {
     const clean = sanitizeInput(rawInput).toLowerCase().trim();
     if (!clean) return;
+
+    const effectiveMode = modeOverride ?? scanMode;
 
     setLoading(true);
     setError(null);
@@ -47,11 +49,22 @@ export const WebScan: React.FC = () => {
     setActiveTab('overview');
 
     try {
-      // 1. Determine entity type
-      const isIp = /^(\d{1,3}\.){3}\d{1,3}$/.test(clean) || /^([0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}$/.test(clean);
-      const isExplicitUrl = /^https?:\/\//i.test(clean) || clean.includes('/') || clean.includes('?');
-      
-      const type: 'url' | 'domain' | 'ip' = isIp ? 'ip' : isExplicitUrl ? 'url' : 'domain';
+      // 1. Determine entity type (respecting manual mode if selected)
+      let type: 'url' | 'domain' | 'ip';
+      if (effectiveMode === 'ip') {
+        if (!isValidIp(clean)) {
+          throw new Error('Please enter a valid IPv4 or IPv6 address for IP Geolocation mode.');
+        }
+        type = 'ip';
+      } else if (effectiveMode === 'url') {
+        type = 'url';
+      } else if (effectiveMode === 'domain') {
+        type = 'domain';
+      } else {
+        const isIp = isValidIp(clean);
+        const isExplicitUrl = /^https?:\/\//i.test(clean) || clean.includes('/') || clean.includes('?');
+        type = isIp ? 'ip' : isExplicitUrl ? 'url' : 'domain';
+      }
       setDetectedType(type);
 
       if (type === 'ip') {
@@ -70,30 +83,29 @@ export const WebScan: React.FC = () => {
           setWebfoxResult(wf);
         }
       } else if (type === 'url') {
-        // URL -> Run PhishGuard + WebFox
+        // URL -> Run PhishGuard Live + WebFox
         const normalizedUrl = normalizeUrlForScan(clean);
-        const pg = analyzeWithPhishGuard(normalizedUrl);
-        setPhishResult(pg);
-
-        const domain = normalizedUrl.replace(/^https?:\/\//i, '').split('/')[0];
-        const [wf, ipData] = await Promise.allSettled([
+        const domain = normalizedUrl.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
+        const [pg, wf, ipData] = await Promise.allSettled([
+          analyzePhishGuardLive(normalizedUrl),
           runWebFoxRecon(domain),
           lookupIpGeo(domain),
         ]);
 
+        if (pg.status === 'fulfilled') setPhishResult(pg.value);
         if (wf.status === 'fulfilled') setWebfoxResult(wf.value);
         if (ipData.status === 'fulfilled') setIpResult(ipData.value as any);
       } else {
-        // Domain -> Run PhishGuard + WebFox
-        const normalizedUrl = `https://${clean}`;
-        const pg = analyzeWithPhishGuard(normalizedUrl);
-        setPhishResult(pg);
-
-        const [wf, ipData] = await Promise.allSettled([
-          runWebFoxRecon(clean),
-          lookupIpGeo(clean),
+        // Domain -> Run PhishGuard Live + WebFox
+        const cleanDomain = clean.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
+        const normalizedUrl = `https://${cleanDomain}`;
+        const [pg, wf, ipData] = await Promise.allSettled([
+          analyzePhishGuardLive(normalizedUrl),
+          runWebFoxRecon(cleanDomain),
+          lookupIpGeo(cleanDomain),
         ]);
 
+        if (pg.status === 'fulfilled') setPhishResult(pg.value);
         if (wf.status === 'fulfilled') setWebfoxResult(wf.value);
         if (ipData.status === 'fulfilled') setIpResult(ipData.value as any);
       }
@@ -103,7 +115,7 @@ export const WebScan: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [scanMode]);
 
   const handleScanSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -113,7 +125,7 @@ export const WebScan: React.FC = () => {
   useEffect(() => {
     if (initialQuery) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      executeUnifiedScan(initialQuery);
+      executeUnifiedScan(initialQuery, 'auto');
     }
   }, [initialQuery, executeUnifiedScan]);
 
@@ -121,10 +133,19 @@ export const WebScan: React.FC = () => {
     if (!scannedTarget) return;
     try {
       setLoading(true);
-      const res = await scanUrl(scannedTarget);
+      if (detectedType === 'ip') {
+        navigate(`/ip-address/${encodeURIComponent(scannedTarget)}`);
+        return;
+      }
+      if (detectedType === 'domain') {
+        const cleanDomain = scannedTarget.replace(/^https?:\/\//i, '').split('/')[0];
+        navigate(`/domain/${encodeURIComponent(cleanDomain)}`);
+        return;
+      }
+      const res = await scanUrl(normalizeUrlForScan(scannedTarget));
       navigate(`/url/${res.data.id}`);
     } catch (err: any) {
-      setError('Scan submission failed. Check API key configuration.');
+      setError(err?.message || 'Scan submission failed. Check API key configuration.');
       setLoading(false);
     }
   };
@@ -177,7 +198,7 @@ export const WebScan: React.FC = () => {
           </div>
 
           {/* Unified Input Bar */}
-          <form onSubmit={handleScanSubmit} style={{ display: 'flex', gap: '12px' }}>
+          <form onSubmit={handleScanSubmit} style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
             <input
               type="text"
               className="input-field font-data-mono"
@@ -193,7 +214,7 @@ export const WebScan: React.FC = () => {
               autoCorrect="off"
               spellCheck="false"
               disabled={loading}
-              style={{ fontSize: '15px', padding: '16px', flex: 1, textTransform: 'lowercase' }}
+              style={{ fontSize: '15px', padding: '16px', flex: '1 1 280px', textTransform: 'lowercase' }}
             />
             <button
               type="submit"
@@ -234,7 +255,7 @@ export const WebScan: React.FC = () => {
               <button
                 key={i}
                 type="button"
-                onClick={() => { setInputValue(sample.query); executeUnifiedScan(sample.query); }}
+                onClick={() => { setInputValue(sample.query); executeUnifiedScan(sample.query, 'auto'); }}
                 style={{
                   background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)',
                   borderRadius: '4px', padding: '3px 8px', color: 'var(--on-surface-variant)',
@@ -314,6 +335,7 @@ export const WebScan: React.FC = () => {
                     { id: 'phishguard', label: 'PHISHGUARD FORENSICS', icon: 'phishing' },
                     { id: 'webfox', label: 'WEBFOX RECON', icon: 'travel_explore' },
                     { id: 'dns', label: 'DNS OVER HTTPS', icon: 'dns' },
+                    { id: 'whois', label: 'WHOIS / RDAP', icon: 'badge' },
                     { id: 'ip', label: 'IP & GEOLOCATION', icon: 'public' },
                   ].map(t => (
                     <button
@@ -371,6 +393,35 @@ export const WebScan: React.FC = () => {
                       </div>
                     ) : (
                       <p className="font-code-sm text-on-surface-variant">No DNS records returned.</p>
+                    )}
+                  </div>
+                )}
+
+                {/* Tab: WHOIS */}
+                {activeTab === 'whois' && (
+                  <div className="glass-card animate-fade-in-up" style={{ padding: '24px' }}>
+                    <h3 className="font-headline-sm text-on-surface" style={{ marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span className="material-symbols-outlined" style={{ color: 'var(--primary)' }}>badge</span>
+                      WHOIS &amp; Domain Registration Telemetry
+                    </h3>
+                    {webfoxResult?.whois ? (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                        {[
+                          { label: 'REGISTRAR', value: webfoxResult.whois.registrar || 'Unknown' },
+                          { label: 'REGISTRANT', value: webfoxResult.whois.registrant || 'Redacted' },
+                          { label: 'CREATED DATE', value: webfoxResult.whois.createdDate || 'N/A' },
+                          { label: 'EXPIRES DATE', value: webfoxResult.whois.expiresDate || 'N/A' },
+                          { label: 'DOMAIN AGE', value: typeof webfoxResult.whois.domainAgeDays === 'number' ? `${webfoxResult.whois.domainAgeDays} days` : 'N/A' },
+                          { label: 'NAMESERVERS', value: (webfoxResult.whois.nameservers || []).join(', ') || 'N/A' },
+                        ].map((row, idx) => (
+                          <div key={idx} style={{ padding: '14px', background: 'rgba(255,255,255,0.02)', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.06)' }}>
+                            <div className="font-label-caps text-on-surface-variant">{row.label}</div>
+                            <div className="font-data-mono text-on-surface" style={{ fontSize: '13px', marginTop: '4px', wordBreak: 'break-all' }}>{row.value}</div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="font-code-sm text-on-surface-variant">No WHOIS registration data returned for this target.</p>
                     )}
                   </div>
                 )}

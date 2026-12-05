@@ -65,10 +65,10 @@ export const Privacy: React.FC = () => {
         </div>
 
         {/* Two-Column Layout */}
-        <div style={{ display: 'grid', gridTemplateColumns: '280px 1fr', gap: '32px', alignItems: 'flex-start' }}>
+        <div className="docs-layout">
           
           {/* Left Table of Contents */}
-          <div className="glass-card animate-fade-in-up" style={{ padding: '20px', position: 'sticky', top: '96px' }}>
+          <div className="glass-card animate-fade-in-up docs-toc" style={{ padding: '20px' }}>
             <div className="font-label-caps text-on-surface-variant" style={{ marginBottom: '16px', borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: '10px' }}>
               Policy Sections
             </div>

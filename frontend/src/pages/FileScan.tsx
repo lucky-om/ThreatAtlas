@@ -21,9 +21,15 @@ export const FileScan: React.FC = () => {
     setIsLoading(true);
     setError(null);
     try {
-      if (file.size > 32 * 1024 * 1024) throw new Error('File exceeds 32 MB limit.');
+      if (file.size > 100 * 1024 * 1024) throw new Error('File exceeds 100 MB limit.');
       const response = await scanFile(file);
-      navigate(`/file/${response.data.id}`, { state: { uploadedFile: file } });
+      navigate(`/file/${response.data.id}`, {
+        state: {
+          uploadedFile: file,
+          bypassVt: Boolean(response.bypassVt),
+          fileHash: response.sha256,
+        },
+      });
     } catch (err: any) {
       setError(err.message || 'Upload failed. Try again.');
     } finally {
@@ -99,7 +105,7 @@ export const FileScan: React.FC = () => {
                 {isLoading ? 'Uploading & scanning...' : isDragOver ? 'Drop to scan' : 'Drop file here or click to browse'}
               </h2>
               <p style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--on-surface-3)' }}>
-                PE · ELF · APK · PDF · Office · ZIP · Images — max 32 MB
+                PE · ELF · APK · PDF · Office · ZIP · Images — up to 100 MB (VT upload up to 32 MB, larger files hashed locally)
               </p>
             </div>
           </div>

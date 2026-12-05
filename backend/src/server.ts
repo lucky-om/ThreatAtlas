@@ -10,6 +10,7 @@ import ffmpeg from 'fluent-ffmpeg';
 import fs from 'fs';
 import crypto from 'crypto';
 import net from 'net';
+import { PDFParse } from 'pdf-parse';
 
 dotenv.config();
 
@@ -29,12 +30,14 @@ app.use(cors({
         // Allow requests with no origin (curl, Render health checks, Postman)
         if (!origin) return callback(null, true);
         if (allowedOrigins.includes(origin)) return callback(null, true);
-        callback(new Error(`CORS: Origin ${origin} not allowed`));
+        const err = new Error(`CORS: Origin ${origin} not allowed`) as Error & { status?: number };
+        err.status = 403;
+        callback(err);
       }
-    : '*', // No ALLOWED_ORIGINS set → allow everything (local dev mode)
+    : '*', // No ALLOWED_ORIGINS set -> allow everything (local dev mode)
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'x-apikey', 'Authorization', 'Access-Control-Allow-Private-Network']
+  allowedHeaders: ['Content-Type', 'x-apikey', 'Authorization', 'Access-Control-Allow-Private-Network'],
 }));
 
 // Support Private Network Access (Chrome CORS requirement for public -> localhost)
@@ -45,12 +48,175 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
-const upload = multer({ 
+const upload = multer({
   dest: 'uploads/',
-  limits: { fileSize: 32 * 1024 * 1024 } // 32 MB limit
+  limits: { fileSize: 32 * 1024 * 1024 }, // 32 MB limit
 });
+
+// ── Helper Utilities ───────────────────────────────────────────────────────────
+
+function safeUnlink(filePath?: string): void {
+  if (!filePath) return;
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // ignore cleanup failures
+  }
+}
+
+async function safeReadJson(response: globalThis.Response): Promise<any> {
+  const text = await response.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { raw: text.slice(0, 2000), error: `Non-JSON response (HTTP ${response.status})` };
+  }
+}
+
+function isPrivateIpv4(ip: string): boolean {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some(n => Number.isNaN(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 0 && parts[2] === 0) return true; // 192.0.0.0/24
+  if (a === 192 && b === 0 && parts[2] === 2) return true; // TEST-NET-1
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
+  if (a === 198 && b === 51 && parts[2] === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && parts[2] === 113) return true; // TEST-NET-3
+  if (a >= 224) return true; // multicast / reserved
+  return false;
+}
+
+function isPrivateIp(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const version = net.isIP(normalized);
+  if (version === 4) return isPrivateIpv4(normalized);
+  if (version === 6) {
+    if (normalized === '::' || normalized === '::1') return true;
+    if (normalized.startsWith('::ffff:')) {
+      const mapped = normalized.slice(7);
+      if (net.isIPv4(mapped)) return isPrivateIpv4(mapped);
+      const hexParts = mapped.split(':');
+      if (hexParts.length === 2) {
+        const hi = parseInt(hexParts[0], 16);
+        const lo = parseInt(hexParts[1], 16);
+        if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
+          const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+          return isPrivateIpv4(ipv4);
+        }
+      }
+      return true;
+    }
+    const firstHex = parseInt(normalized.split(':')[0] || '0', 16);
+    if ((firstHex & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+    if ((firstHex & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((firstHex & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    return false;
+  }
+  return true;
+}
+
+class UnsafeTargetError extends Error {
+  status: number;
+  constructor(message: string, status = 403) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function extractCleanHost(rawHost: string): string {
+  const trimmed = rawHost.trim();
+  if (!trimmed) throw new UnsafeTargetError('Host required', 400);
+  let hostname = trimmed;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+    const parsed = new URL(trimmed);
+    hostname = parsed.hostname;
+  } else {
+    hostname = trimmed.split('/')[0].split('?')[0];
+    if (!hostname.startsWith('[')) {
+      const colonCount = (hostname.match(/:/g) || []).length;
+      if (colonCount === 1) hostname = hostname.split(':')[0];
+    } else {
+      hostname = hostname.replace(/^\[|\](:\d+)?$/g, '');
+    }
+  }
+  hostname = hostname.trim().toLowerCase();
+  if (!hostname) throw new UnsafeTargetError('Invalid hostname', 400);
+  return hostname;
+}
+
+async function assertSafeHost(rawHost: string): Promise<string> {
+  const hostname = extractCleanHost(rawHost);
+
+  if (
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal')
+  ) {
+    throw new UnsafeTargetError('Blocked private or local hostname');
+  }
+
+  if (net.isIP(hostname) !== 0) {
+    if (isPrivateIp(hostname)) {
+      throw new UnsafeTargetError('Blocked private, loopback, or link-local IP address');
+    }
+    return hostname;
+  }
+
+  try {
+    const records = await dns.lookup(hostname, { all: true });
+    if (!records.length || records.some(r => isPrivateIp(r.address))) {
+      throw new UnsafeTargetError('Target resolved to a private or restricted IP address');
+    }
+  } catch (err) {
+    if (err instanceof UnsafeTargetError) throw err;
+    // Allow DNS errors to fail naturally at the actual network call if hostname doesn't resolve
+  }
+
+  return hostname;
+}
+
+async function assertSafeHttpUrl(rawUrl: string): Promise<URL> {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) throw new UnsafeTargetError('URL required', 400);
+
+  const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new UnsafeTargetError('Invalid URL format', 400);
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new UnsafeTargetError('Only HTTP and HTTPS protocols are permitted', 400);
+  }
+  if (parsed.username || parsed.password) {
+    throw new UnsafeTargetError('Credentials in URL are not permitted', 400);
+  }
+
+  await assertSafeHost(parsed.hostname);
+  return parsed;
+}
+
+function sendTargetError(res: express.Response, error: any, fallbackMsg: string): void {
+  if (error instanceof UnsafeTargetError) {
+    res.status(error.status).json({ error: error.message });
+    return;
+  }
+  res.status(500).json({ error: fallbackMsg, details: error?.message || 'Unknown error' });
+}
 
 // --- ROOT ROUTE (Friendly landing) ---
 app.get('/', (_req, res) => {
@@ -74,13 +240,12 @@ app.get('/api/status', (req, res) => {
     status: 'ok',
     version: '2.0',
     origin: req.headers.origin || 'none',
-    cors: 'unrestricted',
+    cors: allowedOrigins.length > 0 ? 'restricted' : 'unrestricted',
     vtKeyConfigured: Boolean(process.env.VT_API_KEY || process.env.VITE_VT_API_KEY),
     atlasKeyConfigured: Boolean(process.env.ATLAS_API_KEY),
     timestamp: new Date().toISOString(),
   });
 });
-
 
 // --- WEBFOX ENGINE ---
 app.get('/api/webfox/dns', async (req, res) => {
@@ -88,25 +253,30 @@ app.get('/api/webfox/dns', async (req, res) => {
   if (!domain || typeof domain !== 'string') return res.status(400).json({ error: 'Domain required' });
 
   try {
-    const results: any = {};
+    const cleanHost = await assertSafeHost(domain);
+    const results: Record<string, Array<{ value: string; ttl?: number }>> = {};
     const recordTypes = ['A', 'AAAA', 'MX', 'TXT', 'NS', 'SOA'];
-    
-    // Using Google DNS-over-HTTPS (DoH) for reliable lookups
+
     await Promise.allSettled(
       recordTypes.map(async (type) => {
-        const response = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=${type}`);
+        const response = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(cleanHost)}&type=${type}`, {
+          signal: AbortSignal.timeout(6000),
+        });
         if (response.ok) {
-          const data = await response.json();
-          if (data.Status === 0 && data.Answer) {
-            results[type] = data.Answer.map((ans: any) => ans.data);
+          const data = await safeReadJson(response);
+          if (data.Status === 0 && Array.isArray(data.Answer)) {
+            results[type] = data.Answer.map((ans: any) => ({
+              value: String(ans.data || ''),
+              ttl: typeof ans.TTL === 'number' ? ans.TTL : undefined,
+            }));
           }
         }
       })
     );
-    
+
     res.json(results);
   } catch (error: any) {
-    res.status(500).json({ error: 'DNS resolution failed', details: error.message });
+    sendTargetError(res, error, 'DNS resolution failed');
   }
 });
 
@@ -115,18 +285,33 @@ app.get('/api/webfox/whois', async (req, res) => {
   if (!query || typeof query !== 'string') return res.status(400).json({ error: 'Query required' });
 
   try {
-    const results = await whois(query);
-    res.json(results);
+    const cleanHost = await assertSafeHost(query);
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('WHOIS lookup timed out')), 10000)
+    );
+    const rawResults = await Promise.race([whois(cleanHost), timeoutPromise]);
+    const normalized = Array.isArray(rawResults) ? (rawResults[0] || {}) : (rawResults || {});
+    res.json(normalized);
   } catch (error: any) {
-    res.status(500).json({ error: 'WHOIS lookup failed', details: error.message });
+    sendTargetError(res, error, 'WHOIS lookup failed');
   }
 });
 
-app.get('/api/webfox/tls', (req, res) => {
+app.get('/api/webfox/tls', async (req, res) => {
   const { host } = req.query;
   if (!host || typeof host !== 'string') return res.status(400).json({ error: 'Host required' });
 
-  const socket = tls.connect(443, host, { servername: host, rejectUnauthorized: false }, () => {
+  let cleanHost: string;
+  try {
+    cleanHost = await assertSafeHost(host);
+  } catch (error: any) {
+    return sendTargetError(res, error, 'TLS validation failed');
+  }
+
+  let responded = false;
+  const socket = tls.connect(443, cleanHost, { servername: cleanHost, rejectUnauthorized: false }, () => {
+    if (responded) return;
+    responded = true;
     const cert = socket.getPeerCertificate(true);
     socket.end();
     if (!cert || Object.keys(cert).length === 0) {
@@ -139,11 +324,20 @@ app.get('/api/webfox/tls', (req, res) => {
       valid_to: cert.valid_to,
       fingerprint: cert.fingerprint,
       fingerprint256: cert.fingerprint256,
-      serialNumber: cert.serialNumber
+      serialNumber: cert.serialNumber,
     });
   });
 
+  socket.setTimeout(6000, () => {
+    if (responded) return;
+    responded = true;
+    socket.destroy();
+    res.status(504).json({ error: 'TLS scan timed out' });
+  });
+
   socket.on('error', (error) => {
+    if (responded) return;
+    responded = true;
     res.status(500).json({ error: 'TLS scan failed', details: error.message });
   });
 });
@@ -151,58 +345,71 @@ app.get('/api/webfox/tls', (req, res) => {
 app.get('/api/ipgeo', async (req, res) => {
   const { query } = req.query;
   if (!query || typeof query !== 'string') return res.status(400).json({ error: 'Query required' });
-  
+
   try {
-    const targetUrl = `http://ip-api.com/json/${encodeURIComponent(query)}`;
-    const response = await fetch(targetUrl);
-    const data = await response.json();
-    res.json(data);
+    const cleanHost = extractCleanHost(query);
+    const targetUrl = `http://ip-api.com/json/${encodeURIComponent(cleanHost)}?fields=status,message,country,countryCode,region,regionName,city,isp,org,as,query`;
+    const response = await fetch(targetUrl, { signal: AbortSignal.timeout(8000) });
+    const data = await safeReadJson(response);
+    res.status(response.ok ? 200 : response.status).json(data);
   } catch (error: any) {
-    res.status(500).json({ error: 'Geolocation failed', details: error.message });
+    sendTargetError(res, error, 'Geolocation failed');
   }
 });
 
-// --- NEW FORENSIC MODULES ---
+// --- WEBFOX LIVE DIAGNOSTIC MODULES ---
 
 app.get('/api/webfox/liveness', async (req, res) => {
   const { url } = req.query;
   if (!url || typeof url !== 'string') return res.status(400).json({ error: 'URL required' });
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000); // 6s timeout
-    const target = url.startsWith('http') ? url : `https://${url}`;
+    const target = await assertSafeHttpUrl(url);
     const start = Date.now();
-    const response = await fetch(target, { signal: controller.signal, redirect: 'follow' });
-    clearTimeout(timeout);
-    
+    const response = await fetch(target.toString(), { signal: controller.signal, redirect: 'follow' });
+
+    if (response.url) {
+      await assertSafeHttpUrl(response.url);
+    }
+
     const headers: Record<string, string> = {};
     response.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
-    
+
     res.json({
       isAlive: true,
       statusCode: response.status,
       statusText: response.statusText,
       responseTimeMs: Date.now() - start,
       finalUrl: response.url,
-      headers
+      headers,
     });
   } catch (error: any) {
+    if (error instanceof UnsafeTargetError) {
+      return res.status(error.status).json({ isAlive: false, error: error.message });
+    }
     res.json({ isAlive: false, error: error.message });
+  } finally {
+    clearTimeout(timeout);
   }
 });
 
 app.get('/api/webfox/fingerprint', async (req, res) => {
   const { url } = req.query;
   if (!url || typeof url !== 'string') return res.status(400).json({ error: 'URL required' });
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000);
-    const target = url.startsWith('http') ? url : `https://${url}`;
-    const response = await fetch(target, { signal: controller.signal, redirect: 'follow' });
-    clearTimeout(timeout);
-    
+    const target = await assertSafeHttpUrl(url);
+    const response = await fetch(target.toString(), { signal: controller.signal, redirect: 'follow' });
+    if (response.url) {
+      await assertSafeHttpUrl(response.url);
+    }
+
     const html = await response.text();
-    
+
     const technologies: string[] = [];
     if (html.includes('content="WordPress') || html.includes('/wp-content/')) technologies.push('WordPress');
     if (html.includes('id="__NEXT_DATA__"')) technologies.push('Next.js');
@@ -217,7 +424,9 @@ app.get('/api/webfox/fingerprint', async (req, res) => {
     if (response.headers.get('x-powered-by')?.toLowerCase().includes('php')) technologies.push('PHP');
 
     const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-    const descMatch = html.match(/<meta[^>]*name=["']description["'][^>]*content=["']([^"']+)["'][^>]*>/i) || html.match(/<meta[^>]*content=["']([^"']+)["'][^>]*name=["']description["'][^>]*>/i);
+    const descMatch =
+      html.match(/<meta[^>]*name=["']description["'][^>]*content=["']([^"']+)["'][^>]*>/i) ||
+      html.match(/<meta[^>]*content=["']([^"']+)["'][^>]*name=["']description["'][^>]*>/i);
     const ogImageMatch = html.match(/<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["'][^>]*>/i);
 
     res.json({
@@ -225,11 +434,13 @@ app.get('/api/webfox/fingerprint', async (req, res) => {
       metadata: {
         title: titleMatch ? titleMatch[1].trim() : null,
         description: descMatch ? descMatch[1].trim() : null,
-        ogImage: ogImageMatch ? ogImageMatch[1].trim() : null
-      }
+        ogImage: ogImageMatch ? ogImageMatch[1].trim() : null,
+      },
     });
   } catch (error: any) {
-    res.status(500).json({ error: 'Fingerprint failed', details: error.message });
+    sendTargetError(res, error, 'Fingerprint failed');
+  } finally {
+    clearTimeout(timeout);
   }
 });
 
@@ -237,34 +448,40 @@ app.get('/api/webfox/ports', async (req, res) => {
   const { host } = req.query;
   if (!host || typeof host !== 'string') return res.status(400).json({ error: 'Host required' });
 
-  // Limited port scan to common web/service ports for speed
+  let cleanHost: string;
+  try {
+    cleanHost = await assertSafeHost(host);
+  } catch (error: any) {
+    return sendTargetError(res, error, 'Port scan failed');
+  }
+
   const portsToScan = [21, 22, 23, 25, 53, 80, 110, 143, 443, 445, 3306, 3389, 8080, 8443];
   const results: Record<number, 'open' | 'closed' | 'timeout'> = {};
 
-  const checkPort = (port: number): Promise<void> => {
+  const checkPort = (targetPort: number): Promise<void> => {
     return new Promise((resolve) => {
       const socket = new net.Socket();
-      socket.setTimeout(2000); // 2s timeout per port
+      socket.setTimeout(2000);
 
       socket.on('connect', () => {
-        results[port] = 'open';
+        results[targetPort] = 'open';
         socket.destroy();
         resolve();
       });
 
       socket.on('timeout', () => {
-        results[port] = 'timeout';
+        results[targetPort] = 'timeout';
         socket.destroy();
         resolve();
       });
 
       socket.on('error', () => {
-        results[port] = 'closed';
+        results[targetPort] = 'closed';
         socket.destroy();
         resolve();
       });
 
-      socket.connect(port, host);
+      socket.connect(targetPort, cleanHost);
     });
   };
 
@@ -276,124 +493,135 @@ app.get('/api/webfox/ports', async (req, res) => {
   }
 });
 
-// --- EXISTING PROXY ---
-
-// Generic CORS proxy for frontend
+// --- GENERIC CORS PROXY (WITH SSRF & HEADER HYGIENE) ---
 app.all('/api/proxy', async (req, res) => {
   const { url } = req.query;
   if (!url || typeof url !== 'string') return res.status(400).json({ error: 'URL required' });
-  
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
-    const target = url.startsWith('http') ? url : `https://${url}`;
-    
-    const reqHeaders = { ...req.headers } as Record<string, string>;
-    
-    // Clean up restricted headers
-    delete reqHeaders['host'];
-    delete reqHeaders['origin'];
-    delete reqHeaders['referer'];
-    
+    const target = await assertSafeHttpUrl(url);
+
+    const forwardHeaders: Record<string, string> = {};
+    const contentType = req.headers['content-type'];
+    if (typeof contentType === 'string' && contentType) {
+      forwardHeaders['Content-Type'] = contentType;
+    }
+    const accept = req.headers['accept'];
+    if (typeof accept === 'string' && accept) {
+      forwardHeaders['Accept'] = accept;
+    }
+    forwardHeaders['User-Agent'] = 'ThreatAtlas-Engine/2.0';
+
     const fetchOptions: RequestInit = {
       method: req.method,
       signal: controller.signal,
-      headers: reqHeaders,
+      headers: forwardHeaders,
+      redirect: 'follow',
     };
-    
+
     if (['POST', 'PUT', 'PATCH'].includes(req.method)) {
-      // For simple proxying, we can use the raw body if we add raw body parsing
-      // But express.json() / urlencoded is applied, so we serialize it back
-      if (req.is('json')) fetchOptions.body = JSON.stringify(req.body);
-      else if (req.is('urlencoded')) fetchOptions.body = new URLSearchParams(req.body).toString();
-      else fetchOptions.body = req.body;
+      if (req.is('application/json') && req.body !== undefined) {
+        fetchOptions.body = JSON.stringify(req.body);
+      } else if (req.is('application/x-www-form-urlencoded') && req.body && typeof req.body === 'object') {
+        fetchOptions.body = new URLSearchParams(req.body as Record<string, string>).toString();
+      } else if (typeof req.body === 'string') {
+        fetchOptions.body = req.body;
+      }
     }
-    
-    const response = await fetch(target, fetchOptions);
-    clearTimeout(timeout);
-    
+
+    const response = await fetch(target.toString(), fetchOptions);
+    if (response.url) {
+      await assertSafeHttpUrl(response.url);
+    }
+
     const resHeaders: Record<string, string> = {};
     response.headers.forEach((v, k) => { resHeaders[k.toLowerCase()] = v; });
-    
+
     const bodyText = await response.text().catch(() => '');
-    
-    res.json({
+
+    res.status(response.ok ? 200 : response.status).json({
+      status: response.status,
       headers: resHeaders,
-      body: bodyText.slice(0, 40000)
+      body: bodyText.slice(0, 250000),
     });
   } catch (error: any) {
-    res.status(500).json({ error: 'Proxy fetch failed', details: error.message });
+    sendTargetError(res, error, 'Proxy fetch failed');
+  } finally {
+    clearTimeout(timeout);
   }
 });
 
-// Old endpoint to not break existing code
+// WebFox GET proxy
 app.get('/api/webfox/proxy', async (req, res) => {
   const { url } = req.query;
   if (!url || typeof url !== 'string') return res.status(400).json({ error: 'URL required' });
-  
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    const target = url.startsWith('http') ? url : `https://${url}`;
-    
-    const response = await fetch(target, { signal: controller.signal });
-    clearTimeout(timeout);
-    
+    const target = await assertSafeHttpUrl(url);
+    const response = await fetch(target.toString(), {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'ThreatAtlas-WebFox/2.0' },
+      redirect: 'follow',
+    });
+    if (response.url) {
+      await assertSafeHttpUrl(response.url);
+    }
+
     const headers: Record<string, string> = {};
     response.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
-    
+
     const bodyText = await response.text().catch(() => '');
-    
-    res.json({
+
+    res.status(response.ok ? 200 : response.status).json({
+      status: response.status,
       headers,
-      body: bodyText.slice(0, 40000)
+      body: bodyText.slice(0, 250000),
     });
   } catch (error: any) {
-    res.status(500).json({ error: 'Fetch failed', details: error.message });
+    sendTargetError(res, error, 'Fetch failed');
+  } finally {
+    clearTimeout(timeout);
   }
 });
 
-// Proxy for VirusTotal file uploads to avoid CORS issues in the browser
+// --- VIRUSTOTAL PROXIES ---
+
 app.post('/api/vt/files', upload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-  // Use client key or fall back to server env var
   const apiKey = (req.headers['x-apikey'] as string) || process.env.VT_API_KEY || '';
-  
+
   if (!apiKey) {
-    fs.unlinkSync(req.file.path);
+    safeUnlink(req.file.path);
     return res.status(401).json({ error: 'VirusTotal API key not configured. Set VT_API_KEY in backend .env file.' });
   }
 
   try {
     const buffer = fs.readFileSync(req.file.path);
-    const blob = new Blob([buffer], { type: req.file.mimetype });
+    const blob = new Blob([buffer], { type: req.file.mimetype || 'application/octet-stream' });
     const formData = new FormData();
     formData.append('file', blob, req.file.originalname || 'upload.bin');
 
     const response = await fetch('https://www.virustotal.com/api/v3/files', {
       method: 'POST',
-      headers: {
-        'x-apikey': apiKey
-      },
-      body: formData
+      headers: { 'x-apikey': apiKey },
+      body: formData,
+      signal: AbortSignal.timeout(45000),
     });
 
-    const data = await response.json();
-    fs.unlinkSync(req.file.path);
-    
-    if (!response.ok) {
-      return res.status(response.status).json(data);
-    }
-    res.json(data);
+    const data = await safeReadJson(response);
+    return res.status(response.status).json(data);
   } catch (error: any) {
-    if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-    res.status(500).json({ error: 'VT proxy failed', details: error.message });
+    return res.status(500).json({ error: 'VT proxy failed', details: error.message });
+  } finally {
+    safeUnlink(req.file.path);
   }
 });
 
-// Proxy for VirusTotal URL scanning to avoid CORS issues in the browser
 app.post('/api/vt/urls', async (req, res) => {
-  // Use client key or fall back to server env var
   const apiKey = (req.headers['x-apikey'] as string) || process.env.VT_API_KEY || '';
   if (!apiKey) {
     return res.status(401).json({ error: 'VirusTotal API key not configured. Set VT_API_KEY in backend .env file.' });
@@ -415,33 +643,37 @@ app.post('/api/vt/urls', async (req, res) => {
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: formData.toString(),
+      signal: AbortSignal.timeout(15000),
     });
 
-    const data = await response.json();
-    if (!response.ok) return res.status(response.status).json(data);
-    res.json(data);
+    const data = await safeReadJson(response);
+    return res.status(response.status).json(data);
   } catch (error: any) {
-    res.status(500).json({ error: 'VT URL proxy failed', details: error.message });
+    return res.status(500).json({ error: 'VT URL proxy failed', details: error.message });
   }
 });
 
-// Generic proxy for VT GET requests (hash lookups, IP/domain queries, analysis polling, relations)
-// Supports both client-passed x-apikey and server-side VT_API_KEY env var as fallback
-app.get('/api/vt/proxy', async (req, res) => {
-  // Use client-provided key or fall back to server env var
-  const apiKey = (req.headers['x-apikey'] as string) || process.env.VT_API_KEY || '';
-  if (!apiKey) {
-    return res.status(401).json({ error: 'VirusTotal API key not configured. Set VT_API_KEY in backend .env file.' });
-  }
+const ALLOWED_VT_PREFIXES = ['/files', '/urls', '/domains', '/ip_addresses', '/analyses', '/comments'];
 
+app.get('/api/vt/proxy', async (req, res) => {
   const { path: vtPath } = req.query;
   if (!vtPath || typeof vtPath !== 'string') {
     return res.status(400).json({ error: 'path query param required (e.g. /files/abc123)' });
   }
 
-  // Security: only allow VT API v3 paths
-  if (!vtPath.startsWith('/')) {
-    return res.status(400).json({ error: 'path must start with /' });
+  if (
+    !vtPath.startsWith('/') ||
+    vtPath.includes('..') ||
+    vtPath.includes('\\') ||
+    vtPath.includes('://') ||
+    !ALLOWED_VT_PREFIXES.some(prefix => vtPath === prefix || vtPath.startsWith(`${prefix}/`) || vtPath.startsWith(`${prefix}?`))
+  ) {
+    return res.status(400).json({ error: 'Invalid VirusTotal API path' });
+  }
+
+  const apiKey = (req.headers['x-apikey'] as string) || process.env.VT_API_KEY || '';
+  if (!apiKey) {
+    return res.status(401).json({ error: 'VirusTotal API key not configured. Set VT_API_KEY in backend .env file.' });
   }
 
   try {
@@ -449,19 +681,17 @@ app.get('/api/vt/proxy', async (req, res) => {
     console.log(`[VT Proxy] GET ${vtPath}`);
     const response = await fetch(vtUrl, {
       headers: { 'x-apikey': apiKey },
+      signal: AbortSignal.timeout(15000),
     });
-    const data = await response.json();
-    // Forward exact VT status code so client can handle 404, 429, etc.
+    const data = await safeReadJson(response);
     return res.status(response.status).json(data);
   } catch (error: any) {
     console.error('[VT Proxy] Error:', error.message);
-    res.status(500).json({ error: 'VT proxy failed', details: error.message });
+    return res.status(500).json({ error: 'VT proxy failed', details: error.message });
   }
 });
 
-
-// --- ATLAS AI PROXY (Atlas Intelligence Engine) ---
-// Proxies Atlas API requests server-side so ATLAS_API_KEY stays off the browser
+// --- ATLAS AI PROXY ---
 app.post('/api/atlas/chat', async (req, res) => {
   const atlasKey = process.env.ATLAS_API_KEY || '';
   if (!atlasKey) {
@@ -474,7 +704,7 @@ app.post('/api/atlas/chat', async (req, res) => {
   }
 
   try {
-    console.log('[Atlas Proxy] Chat request →', messages.length, 'messages');
+    console.log('[Atlas Proxy] Chat request ->', messages.length, 'messages');
     const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -482,25 +712,25 @@ app.post('/api/atlas/chat', async (req, res) => {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'openai/gpt-oss-20b',
+        model: 'llama-3.3-70b-versatile',
         messages,
         max_tokens,
         temperature,
       }),
+      signal: AbortSignal.timeout(25000),
     });
 
-    const data = await response.json();
+    const data = await safeReadJson(response);
     if (!response.ok) {
       console.error('[Atlas Proxy] Error:', response.status, data);
       return res.status(response.status).json(data);
     }
-    res.json(data);
+    return res.json(data);
   } catch (error: any) {
     console.error('[Atlas Proxy] Failed:', error.message);
-    res.status(500).json({ error: 'Atlas proxy failed', details: error.message });
+    return res.status(500).json({ error: 'Atlas proxy failed', details: error.message });
   }
 });
-
 
 // --- FORENSICS ENGINE ---
 app.post('/api/forensics/image/exif', upload.single('file'), async (req, res) => {
@@ -508,23 +738,24 @@ app.post('/api/forensics/image/exif', upload.single('file'), async (req, res) =>
 
   try {
     const exifData = await exifr.parse(req.file.path, true);
-    fs.unlinkSync(req.file.path); // cleanup
-    res.json(exifData || { message: 'No EXIF metadata found' });
+    return res.json(exifData || { message: 'No EXIF metadata found' });
   } catch (error: any) {
-    if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-    res.status(500).json({ error: 'Image parsing failed', details: error.message });
+    return res.status(500).json({ error: 'Image parsing failed', details: error.message });
+  } finally {
+    safeUnlink(req.file.path);
   }
 });
 
 app.post('/api/forensics/media/metadata', upload.single('file'), (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+  const filePath = req.file.path;
 
-  ffmpeg.ffprobe(req.file.path, (err, metadata) => {
-    if (fs.existsSync(req.file!.path)) fs.unlinkSync(req.file!.path);
+  ffmpeg.ffprobe(filePath, (err, metadata) => {
+    safeUnlink(filePath);
     if (err) {
       return res.status(500).json({ error: 'FFprobe failed', details: err.message });
     }
-    res.json(metadata);
+    return res.json(metadata);
   });
 });
 
@@ -534,29 +765,35 @@ app.post('/api/forensics/file/analyze', upload.single('file'), (req, res) => {
   try {
     const buffer = fs.readFileSync(req.file.path);
     const md5 = crypto.createHash('md5').update(buffer).digest('hex');
+    const sha1 = crypto.createHash('sha1').update(buffer).digest('hex');
     const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-    const magic = buffer.toString('hex', 0, 8); // First 8 bytes
-    
-    fs.unlinkSync(req.file.path);
-    
-    res.json({
+    const magic = buffer.toString('hex', 0, 8);
+
+    return res.json({
       size: buffer.length,
       md5,
+      sha1,
       sha256,
       magic,
     });
   } catch (error: any) {
-    if (fs.existsSync(req.file!.path)) fs.unlinkSync(req.file!.path);
-    res.status(500).json({ error: 'File analysis failed', details: error.message });
+    return res.status(500).json({ error: 'File analysis failed', details: error.message });
+  } finally {
+    safeUnlink(req.file.path);
   }
 });
+
 app.post('/api/forensics/pdf/analyze', upload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+
+  let parser: PDFParse | null = null;
   try {
-    const pdfParse = require('pdf-parse') as (buf: Buffer) => Promise<{ numpages: number; info: Record<string, unknown>; metadata: unknown; text: string }>;
     const buffer = fs.readFileSync(req.file.path);
-    const data = await pdfParse(buffer);
-    
+    parser = new PDFParse({ data: new Uint8Array(buffer) });
+
+    const infoResult = await parser.getInfo();
+    const textResult = await parser.getText();
+
     const bufferStr = buffer.toString('binary');
     const anomalies: string[] = [];
     if (bufferStr.includes('/JavaScript') || bufferStr.includes('/JS')) anomalies.push('Embedded JavaScript detected');
@@ -564,73 +801,115 @@ app.post('/api/forensics/pdf/analyze', upload.single('file'), async (req, res) =
     if (bufferStr.includes('/Launch')) anomalies.push('Launch action detected');
     if (bufferStr.includes('/SubmitForm')) anomalies.push('SubmitForm action detected');
     if (bufferStr.includes('/ObjStm')) anomalies.push('Object streams detected (potentially obfuscated)');
-    
+
     const md5 = crypto.createHash('md5').update(buffer).digest('hex');
     const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
 
-    fs.unlinkSync(req.file.path);
-
-    res.json({
-      pageCount: data.numpages,
-      info: data.info,
-      metadata: data.metadata,
-      textPreview: data.text.substring(0, 1000).trim(),
+    return res.json({
+      pageCount: infoResult.total || textResult.total || 0,
+      info: infoResult.info || {},
+      metadata: infoResult.metadata || null,
+      textPreview: (textResult.text || '').substring(0, 1000).trim(),
       anomalies,
       md5,
       sha256,
-      size: buffer.length
+      size: buffer.length,
     });
   } catch (error: any) {
-    if (fs.existsSync(req.file!.path)) fs.unlinkSync(req.file!.path);
-    res.status(500).json({ error: 'PDF parsing failed', details: error.message });
+    return res.status(500).json({ error: 'PDF parsing failed', details: error.message });
+  } finally {
+    if (parser) {
+      try {
+        await parser.destroy();
+      } catch {
+        // ignore parser destroy errors
+      }
+    }
+    safeUnlink(req.file.path);
   }
 });
+
+// --- PHISHGUARD LIVE INTEL ---
 let openPhishCache: Set<string> | null = null;
 let lastOpenPhishFetch = 0;
 
 app.get('/api/phishguard/intel', async (req, res) => {
   const url = req.query.url;
   if (!url || typeof url !== 'string') return res.status(400).json({ error: 'URL required' });
-  
+
   try {
-    // Refresh cache every hour
     if (!openPhishCache || Date.now() - lastOpenPhishFetch > 3600000) {
-      const response = await fetch('https://openphish.com/feed.txt');
+      const response = await fetch('https://openphish.com/feed.txt', {
+        signal: AbortSignal.timeout(10000),
+      });
       if (response.ok) {
         const text = await response.text();
         openPhishCache = new Set(text.split('\n').map(line => line.trim()).filter(Boolean));
         lastOpenPhishFetch = Date.now();
       }
     }
-    
+
     let isOpenPhishBlacklisted = false;
     if (openPhishCache) {
       try {
         const parsedUrl = new URL(url.startsWith('http') ? url : `https://${url}`);
-        if (openPhishCache.has(url) || openPhishCache.has(parsedUrl.hostname) || openPhishCache.has(parsedUrl.hostname + parsedUrl.pathname)) {
+        if (
+          openPhishCache.has(url) ||
+          openPhishCache.has(parsedUrl.hostname) ||
+          openPhishCache.has(parsedUrl.hostname + parsedUrl.pathname)
+        ) {
           isOpenPhishBlacklisted = true;
         }
       } catch {
         if (openPhishCache.has(url)) isOpenPhishBlacklisted = true;
       }
     }
-    
-    res.json({ isOpenPhishBlacklisted });
+
+    return res.json({ isOpenPhishBlacklisted });
   } catch (error: any) {
-    res.status(500).json({ error: 'Intel fetch failed', details: error.message });
+    return res.status(500).json({ error: 'Intel fetch failed', details: error.message });
   }
 });
 
-app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+// --- CONTACT / SUPPORT TICKET ENDPOINT ---
+app.post('/api/contact', (req, res) => {
+  const { name, email, category = 'general', subject = '', message } = req.body || {};
+
+  if (!name || typeof name !== 'string' || !name.trim()) {
+    return res.status(400).json({ error: 'Name is required' });
+  }
+  if (!email || typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    return res.status(400).json({ error: 'Valid email address is required' });
+  }
+  if (!message || typeof message !== 'string' || !message.trim()) {
+    return res.status(400).json({ error: 'Message is required' });
+  }
+
+  const ticketId = `TA-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const timestamp = new Date().toISOString();
+
+  console.log(
+    `[Contact] Ticket ${ticketId} received (${String(category).slice(0, 32)}) — subject="${String(subject).slice(0, 80)}"`
+  );
+
+  return res.status(201).json({
+    ok: true,
+    ticketId,
+    timestamp,
+    message: 'Inquiry logged successfully.',
+  });
+});
+
+app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
     return res.status(413).json({ error: 'File too large. Maximum size is 32 MB.' });
   }
   if (err) {
-    return res.status(500).json({ error: 'Server error', details: err.message });
+    const status = typeof err.status === 'number' ? err.status : 500;
+    return res.status(status).json({ error: status === 403 ? 'Forbidden' : 'Server error', details: err.message });
   }
   next();
 });
-
 
 app.listen(port, () => {
   console.log(`[ThreatAtlas] Backend engine listening on port ${port}`);

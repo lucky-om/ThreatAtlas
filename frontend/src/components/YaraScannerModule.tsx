@@ -525,13 +525,15 @@ export const EXAMPLE_YARA_RULES = [
   },
 ];
 
-interface StringDef {
+export interface StringDef {
   name: string;
   pattern: string;
+  isHex?: boolean;
   nocase: boolean;
+  atOffset?: number;
 }
 
-interface ParsedRule {
+export interface ParsedRule {
   ruleName: string;
   meta: Record<string, string>;
   strings: StringDef[];
@@ -541,71 +543,268 @@ interface ParsedRule {
 export interface MatchResult {
   ruleName: string;
   meta: Record<string, string>;
-  matchedStrings: Array<{ name: string; pattern: string; matchedValue: string }>;
+  matchedStrings: Array<{ name: string; pattern: string; matchedValue: string; offsets?: number[] }>;
   verdict: 'MATCH' | 'NO MATCH';
 }
 
-function parseYaraRule(ruleText: string): ParsedRule[] {
+function unescapeYaraLiteral(raw: string): string {
+  return raw
+    .replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, '\t')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\');
+}
+
+// Brace- and quote-aware YARA rule extractor
+// eslint-disable-next-line react-refresh/only-export-components
+export function parseYaraRule(ruleText: string): ParsedRule[] {
   const rules: ParsedRule[] = [];
-  const ruleRegex = /rule\s+(\w+)\s*\{([\s\S]*?)\}/gm;
-  let match;
-  while ((match = ruleRegex.exec(ruleText)) !== null) {
+  const headerRe = /\brule\s+(\w+)\s*(?::[^{]*)?\{/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = headerRe.exec(ruleText)) !== null) {
     const ruleName = match[1];
-    const body = match[2];
-    const meta: Record<string, string> = {};
-    const metaBlock = body.match(/meta:([\s\S]*?)(?=strings:|condition:|$)/);
-    if (metaBlock) {
-      const metaLines = metaBlock[1].matchAll(/(\w+)\s*=\s*"([^"]*)"/g);
-      for (const ml of metaLines) meta[ml[1]] = ml[2];
+    let idx = headerRe.lastIndex;
+    let depth = 1;
+    let inQuote = false;
+    let escaped = false;
+
+    while (idx < ruleText.length && depth > 0) {
+      const ch = ruleText[idx];
+      if (escaped) {
+        escaped = false;
+      } else if (inQuote) {
+        if (ch === '\\') escaped = true;
+        else if (ch === '"') inQuote = false;
+      } else {
+        if (ch === '"') inQuote = true;
+        else if (ch === '{') depth++;
+        else if (ch === '}') depth--;
+      }
+      idx++;
     }
+
+    if (depth !== 0) continue;
+    const body = ruleText.slice(headerRe.lastIndex, idx - 1);
+    headerRe.lastIndex = idx;
+
+    const metaIdx = body.search(/^\s*meta\s*:/m);
+    const stringsIdx = body.search(/^\s*strings\s*:/m);
+    const condIdx = body.search(/^\s*condition\s*:/m);
+
+    const sliceSection = (start: number, ends: number[]): string => {
+      if (start === -1) return '';
+      const validEnds = ends.filter(e => e > start);
+      const end = validEnds.length > 0 ? Math.min(...validEnds) : body.length;
+      return body.slice(start, end).replace(/^\s*(?:meta|strings|condition)\s*:/, '');
+    };
+
+    const metaRaw = sliceSection(metaIdx, [stringsIdx, condIdx]);
+    const stringsRaw = sliceSection(stringsIdx, [condIdx]);
+    const condRaw = sliceSection(condIdx, []).trim();
+
+    const meta: Record<string, string> = {};
+    for (const ml of metaRaw.matchAll(/(\w+)\s*=\s*"((?:\\.|[^"\\])*)"/g)) {
+      meta[ml[1]] = unescapeYaraLiteral(ml[2]);
+    }
+
     const strings: StringDef[] = [];
-    const strBlock = body.match(/strings:([\s\S]*?)(?=condition:|$)/);
-    if (strBlock) {
-      const strLines = strBlock[1].matchAll(/(\$\w+)\s*=\s*"([^"]*)"(\s+nocase)?/g);
-      for (const sl of strLines) {
-        strings.push({ name: sl[1], pattern: sl[2], nocase: !!sl[3] });
+    for (const sl of stringsRaw.matchAll(/(\$\w+)\s*=\s*"((?:\\.|[^"\\])*)"([^\n\r]*)/g)) {
+      const mods = sl[3] || '';
+      const atMatch = mods.match(/\bat\s+(\d+)\b/i);
+      strings.push({
+        name: sl[1],
+        pattern: unescapeYaraLiteral(sl[2]),
+        nocase: /\bnocase\b/i.test(mods),
+        atOffset: atMatch ? parseInt(atMatch[1], 10) : undefined,
+      });
+    }
+    for (const hl of stringsRaw.matchAll(/(\$\w+)\s*=\s*\{\s*([0-9a-fA-F?\s]+)\s*\}/g)) {
+      const hexBytes = hl[2].trim().split(/\s+/).map(b => (b === '??' ? '.' : String.fromCharCode(parseInt(b, 16)))).join('');
+      if (hexBytes) {
+        strings.push({ name: hl[1], pattern: hexBytes, isHex: true, nocase: false });
       }
     }
-    const condMatch = body.match(/condition:([\s\S]*)/);
-    const conditionRaw = condMatch ? condMatch[1].trim() : '';
-    rules.push({ ruleName, meta, strings, conditionRaw });
+
+    rules.push({ ruleName, meta, strings, conditionRaw: condRaw });
   }
   return rules;
 }
 
-function matchRuleAgainstContent(rule: ParsedRule, content: string): MatchResult {
+function evaluateYaraCondition(
+  condRaw: string,
+  allStrings: StringDef[],
+  matchMap: Map<string, number[]>
+): boolean {
+  if (!condRaw.trim()) return matchMap.size > 0;
+
+  type Tok = { kind: 'op' | 'id' | 'num' | 'kw'; val: string };
+  const tokens: Tok[] = [];
+  const tokenRe = /\b(and|or|not|of|them|all|any|none|at|true|false)\b|\$[a-zA-Z0-9_*]*|\d+|[(),]/gi;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(condRaw)) !== null) {
+    const raw = m[0];
+    if (m[1]) tokens.push({ kind: 'kw', val: raw.toLowerCase() });
+    else if (raw.startsWith('$')) tokens.push({ kind: 'id', val: raw });
+    else if (/^\d+$/.test(raw)) tokens.push({ kind: 'num', val: raw });
+    else tokens.push({ kind: 'op', val: raw });
+  }
+
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const next = () => tokens[pos++];
+
+  const resolvePatternList = (patterns: string[]): StringDef[] => {
+    const out: StringDef[] = [];
+    for (const pat of patterns) {
+      if (pat.endsWith('*')) {
+        const prefix = pat.slice(0, -1);
+        allStrings.forEach(s => { if (s.name.startsWith(prefix)) out.push(s); });
+      } else {
+        const found = allStrings.find(s => s.name === pat);
+        if (found) out.push(found);
+      }
+    }
+    return out;
+  };
+
+  const parseOr = (): boolean => {
+    let left = parseAnd();
+    while (peek()?.kind === 'kw' && peek().val === 'or') {
+      next();
+      const right = parseAnd();
+      left = left || right;
+    }
+    return left;
+  };
+
+  const parseAnd = (): boolean => {
+    let left = parseNot();
+    while (peek()?.kind === 'kw' && peek().val === 'and') {
+      next();
+      const right = parseNot();
+      left = left && right;
+    }
+    return left;
+  };
+
+  const parseNot = (): boolean => {
+    if (peek()?.kind === 'kw' && peek().val === 'not') {
+      next();
+      return !parseNot();
+    }
+    return parsePrimary();
+  };
+
+  const parsePrimary = (): boolean => {
+    const t = peek();
+    if (!t) return false;
+
+    if (t.kind === 'op' && t.val === '(') {
+      next();
+      const val = parseOr();
+      if (peek()?.kind === 'op' && peek().val === ')') next();
+      return val;
+    }
+
+    if ((t.kind === 'num' || (t.kind === 'kw' && (t.val === 'all' || t.val === 'any' || t.val === 'none'))) && tokens[pos + 1]?.kind === 'kw' && tokens[pos + 1].val === 'of') {
+      next(); // quantifier
+      next(); // 'of'
+      let targetStrings: StringDef[] = [];
+      if (peek()?.kind === 'kw' && peek().val === 'them') {
+        next();
+        targetStrings = allStrings;
+      } else if (peek()?.kind === 'op' && peek().val === '(') {
+        next();
+        const pats: string[] = [];
+        while (peek() && !(peek().kind === 'op' && peek().val === ')')) {
+          const item = next();
+          if (item.kind === 'id') pats.push(item.val);
+        }
+        if (peek()?.kind === 'op' && peek().val === ')') next();
+        targetStrings = resolvePatternList(pats);
+      }
+
+      const hitCount = targetStrings.filter(s => (matchMap.get(s.name)?.length || 0) > 0).length;
+      if (t.val === 'all') return targetStrings.length > 0 && hitCount === targetStrings.length;
+      if (t.val === 'any') return hitCount >= 1;
+      if (t.val === 'none') return hitCount === 0;
+      return hitCount >= parseInt(t.val, 10);
+    }
+
+    if (t.kind === 'id') {
+      next();
+      const offsets = matchMap.get(t.val) || [];
+      if (peek()?.kind === 'kw' && peek().val === 'at' && tokens[pos + 1]?.kind === 'num') {
+        next();
+        const offsetNum = parseInt(next().val, 10);
+        return offsets.includes(offsetNum);
+      }
+      return offsets.length > 0;
+    }
+
+    if (t.kind === 'kw' && (t.val === 'true' || t.val === 'false')) {
+      next();
+      return t.val === 'true';
+    }
+
+    next();
+    return false;
+  };
+
+  try {
+    return parseOr();
+  } catch {
+    return matchMap.size > 0;
+  }
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function matchRuleAgainstContent(rule: ParsedRule, content: string): MatchResult {
   const matchedStrings: MatchResult['matchedStrings'] = [];
+  const matchMap = new Map<string, number[]>();
 
   for (const strDef of rule.strings) {
-    const searchContent = strDef.nocase ? content.toLowerCase() : content;
-    const searchPattern = strDef.nocase ? strDef.pattern.toLowerCase() : strDef.pattern;
-    const idx = searchContent.indexOf(searchPattern);
-    if (idx !== -1) {
+    if (!strDef.pattern) continue;
+    const offsets: number[] = [];
+
+    if (strDef.isHex) {
+      let idx = content.indexOf(strDef.pattern);
+      while (idx !== -1 && offsets.length < 25) {
+        offsets.push(idx);
+        idx = content.indexOf(strDef.pattern, idx + 1);
+      }
+    } else {
+      const searchContent = strDef.nocase ? content.toLowerCase() : content;
+      const searchPattern = strDef.nocase ? strDef.pattern.toLowerCase() : strDef.pattern;
+      let idx = searchContent.indexOf(searchPattern);
+      while (idx !== -1 && offsets.length < 25) {
+        offsets.push(idx);
+        idx = searchContent.indexOf(searchPattern, idx + Math.max(1, searchPattern.length));
+      }
+    }
+
+    const effectiveOffsets =
+      strDef.atOffset !== undefined ? offsets.filter(o => o === strDef.atOffset) : offsets;
+
+    if (effectiveOffsets.length > 0) {
+      matchMap.set(strDef.name, effectiveOffsets);
+      const firstIdx = effectiveOffsets[0];
       matchedStrings.push({
         name: strDef.name,
         pattern: strDef.pattern,
-        matchedValue: content.substring(Math.max(0, idx - 10), Math.min(content.length, idx + strDef.pattern.length + 10))
+        offsets: effectiveOffsets,
+        matchedValue: content.substring(
+          Math.max(0, firstIdx - 10),
+          Math.min(content.length, firstIdx + strDef.pattern.length + 10)
+        ),
       });
     }
   }
 
-  const cond = rule.conditionRaw;
-  let verdict: 'MATCH' | 'NO MATCH' = 'NO MATCH';
-
-  if (cond.includes('all of them')) {
-    verdict = matchedStrings.length === rule.strings.length ? 'MATCH' : 'NO MATCH';
-  } else {
-    const nOfMatch = cond.match(/(\d+)\s+of\s+them/);
-    const nOfStringsMatch = cond.match(/(\d+)\s+of\s+\(([^)]+)\)/);
-    if (nOfMatch) {
-      verdict = matchedStrings.length >= parseInt(nOfMatch[1]) ? 'MATCH' : 'NO MATCH';
-    } else if (nOfStringsMatch) {
-      verdict = matchedStrings.length >= parseInt(nOfStringsMatch[1]) ? 'MATCH' : 'NO MATCH';
-    } else if (matchedStrings.length > 0) {
-      verdict = 'MATCH';
-    }
-  }
-
+  const verdict = evaluateYaraCondition(rule.conditionRaw, rule.strings, matchMap) ? 'MATCH' : 'NO MATCH';
   return { ruleName: rule.ruleName, meta: rule.meta, matchedStrings, verdict };
 }
 

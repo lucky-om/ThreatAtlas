@@ -3,9 +3,10 @@ import React, { useState, useEffect } from 'react';
 interface AiSummaryProps {
   threatData: any;
   type: 'file' | 'ip' | 'domain' | 'url';
+  onSummaryReady?: (summary: string) => void;
 }
 
-export const AiSummary: React.FC<AiSummaryProps> = ({ threatData, type }) => {
+export const AiSummary: React.FC<AiSummaryProps> = ({ threatData, type, onSummaryReady }) => {
   const [loading, setLoading] = useState<boolean>(true);
   const [verdict, setVerdict] = useState<'CRITICAL' | 'SUSPICIOUS' | 'CLEAN'>('CLEAN');
   const [keyFinding, setKeyFinding] = useState<string>('');
@@ -100,13 +101,14 @@ Action: <1 sentence recommended security practice matching the ${verdict} verdic
         setKeyFinding(kf);
         setAction(act);
         setLoading(false);
+        onSummaryReady?.(`Verdict: ${verdict}\nFinding: ${kf}\nAction: ${act}`);
       }
     };
 
     generateShortSummary();
 
     return () => { isMounted = false; };
-  }, [threatData, type]);
+  }, [threatData, type, onSummaryReady]);
 
   const verdictColor = verdict === 'CRITICAL' ? '#ff2a5f' : verdict === 'SUSPICIOUS' ? '#fb923c' : 'var(--brand-amber)';
   const verdictBg = verdict === 'CRITICAL' ? 'rgba(255, 42, 95, 0.12)' : verdict === 'SUSPICIOUS' ? 'rgba(251, 146, 60, 0.12)' : 'rgba(0, 255, 163, 0.12)';

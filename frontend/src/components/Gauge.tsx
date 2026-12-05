@@ -33,7 +33,8 @@ export const Gauge: React.FC<GaugeProps> = ({ score, total, size = 200 }) => {
   const strokeWidth = 16;
   const radius = (size - strokeWidth) / 2;
   const circumference = radius * 2 * Math.PI;
-  const strokeDashoffset = circumference - (animatedScore / (total || 1)) * circumference;
+  const ratio = Math.min(1, Math.max(0, animatedScore / (total || 1)));
+  const strokeDashoffset = circumference - ratio * circumference;
 
   let color = 'var(--primary)'; // Cyan for safe
   let shadowColor = 'rgba(255, 69, 0, 0.5)';

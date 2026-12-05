@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { detectInputType, getBackendBase } from '../services/api';
+import { detectInputType, urlToBase64Id, vtFetch, ApiError } from '../services/api';
 import { SEO } from '../components/SEO';
 
 // ── Node & Link Data Types ──────────────────────────────────────────────────
@@ -44,12 +44,12 @@ const PRESET_CLUSTERS: PresetCluster[] = [
     root: 'ed01ebf83334a193730700345de3f9f4d716e11894d3e8e19e7176466f272a2c',
     nodes: [
       { id: 'root', label: 'WannaCry.exe (SHA-256)', type: 'file', verdict: 'malicious', threatScore: 98, details: 'WannaCrypt0r ransomware dropper utilizing MS17-010 EternalBlue exploit.', x: 0, y: 0, radius: 24, color: '#ff2a5f', tags: ['ransomware', 'ms17-010', 'worm'] },
-      { id: 'killswitch', label: 'www.iuqerfsodp9ifjaposdfjhgosurijfaewrwergwea.com', type: 'domain', verdict: 'suspicious', threatScore: 65, details: 'Sinkholed domain serving as the global execution killswitch.', x: -140, y: -90, radius: 18, color: 'var(--brand-ember)' },
+      { id: 'killswitch', label: 'www.iuqerfsodp9ifjaposdfjhgosurijfaewrwergwea.com', type: 'domain', verdict: 'suspicious', threatScore: 65, details: 'Sinkholed domain serving as the global execution killswitch.', x: -140, y: -90, radius: 18, color: '#ff6b35' },
       { id: 'c2_1', label: '194.58.112.174', type: 'ip', verdict: 'malicious', threatScore: 92, details: 'Tor relay and C2 beacon endpoint for extortion payment negotiation.', x: 150, y: -100, radius: 16, color: '#fb923c' },
       { id: 'c2_2', label: '185.220.101.5', type: 'ip', verdict: 'malicious', threatScore: 88, details: 'Known malicious Tor exit node communicating with WannaCry SMB scanner.', x: 170, y: 70, radius: 16, color: '#fb923c' },
       { id: 'mitre1', label: 'T1486 (Data Encrypted for Impact)', type: 'mitre', verdict: 'malicious', threatScore: 90, details: 'Encrypts user files with AES-128 and appends .WNCRY extension.', x: -160, y: 90, radius: 15, color: '#eab308' },
       { id: 'mitre2', label: 'T1210 (Exploitation of Remote Services)', type: 'mitre', verdict: 'malicious', threatScore: 95, details: 'Exploits SMBv1 vulnerability CVE-2017-0144 to spread laterally.', x: 0, y: 150, radius: 15, color: '#eab308' },
-      { id: 'tor_onion', label: 'gx7ekbenv2riucmf.onion', type: 'url', verdict: 'malicious', threatScore: 95, details: 'Decryption service payment URL.', x: -70, y: -160, radius: 14, color: 'var(--brand)' }
+      { id: 'tor_onion', label: 'gx7ekbenv2riucmf.onion', type: 'url', verdict: 'malicious', threatScore: 95, details: 'Decryption service payment URL.', x: -70, y: -160, radius: 14, color: '#ff4500' }
     ],
     links: [
       { source: 'root', target: 'killswitch', label: 'Queries Killswitch' },
@@ -66,7 +66,7 @@ const PRESET_CLUSTERS: PresetCluster[] = [
     nodes: [
       { id: 'root', label: '198.54.117.200 (C2 TeamServer)', type: 'ip', verdict: 'malicious', threatScore: 96, details: 'Cobalt Strike 4.8 malleable C2 server hosting DNS stagers and HTTPS beacons.', x: 0, y: 0, radius: 24, color: '#fb923c', tags: ['apt41', 'cobalt-strike', 'c2'] },
       { id: 'stager_dll', label: 'beacon.x64.dll', type: 'file', verdict: 'malicious', threatScore: 95, details: 'Reflective DLL injected into unmanaged memory space via process hollowing.', x: -150, y: -80, radius: 18, color: '#ff2a5f' },
-      { id: 'domain1', label: 'update-microsoft-cloud.live', type: 'domain', verdict: 'malicious', threatScore: 90, details: 'Fast-flux domain spoofing legitimate Microsoft telemetry.', x: 140, y: -90, radius: 17, color: 'var(--brand-ember)' },
+      { id: 'domain1', label: 'update-microsoft-cloud.live', type: 'domain', verdict: 'malicious', threatScore: 90, details: 'Fast-flux domain spoofing legitimate Microsoft telemetry.', x: 140, y: -90, radius: 17, color: '#ff6b35' },
       { id: 'mitre1', label: 'T1055 (Process Injection)', type: 'mitre', verdict: 'malicious', threatScore: 85, details: 'Reflective DLL injection into svchost.exe.', x: -140, y: 100, radius: 15, color: '#eab308' },
       { id: 'mitre2', label: 'T1071.001 (Web Protocols)', type: 'mitre', verdict: 'malicious', threatScore: 80, details: 'HTTPS beaconing with jittered heartbeat.', x: 120, y: 110, radius: 15, color: '#eab308' },
       { id: 'cert', label: 'Let\'s Encrypt TLS (Thumbprint: a89f..)', type: 'whois', verdict: 'suspicious', threatScore: 50, details: 'Automated TLS certificate issued 2 days prior to active campaign.', x: 0, y: -160, radius: 14, color: '#38bdf8' }
@@ -93,9 +93,12 @@ export const ThreatGraph: React.FC = () => {
   const [filterType, setFilterType] = useState<string>('all');
   const [physicsRunning, setPhysicsRunning] = useState(true);
 
-  // Nodes & Links state
-  const [nodes, setNodes] = useState<GraphNode[]>([]);
-  const [links, setLinks] = useState<GraphLink[]>([]);
+  // Physics refs (updated in place at 60fps without tearing down React / RAF)
+  const nodesRef = useRef<GraphNode[]>([]);
+  const linksRef = useRef<GraphLink[]>([]);
+  const filterTypeRef = useRef<string>('all');
+  const physicsRunningRef = useRef<boolean>(true);
+  const selectedNodeRef = useRef<GraphNode | null>(null);
 
   // Canvas viewport state
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -105,23 +108,48 @@ export const ThreatGraph: React.FC = () => {
   const draggedNodeRef = useRef<GraphNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    filterTypeRef.current = filterType;
+  }, [filterType]);
+
+  useEffect(() => {
+    physicsRunningRef.current = physicsRunning;
+  }, [physicsRunning]);
+
+  useEffect(() => {
+    selectedNodeRef.current = selectedNode;
+  }, [selectedNode]);
+
+  const resetViewport = useCallback(() => {
+    const canvas = canvasRef.current;
+    const width = canvas?.clientWidth || 900;
+    const height = canvas?.clientHeight || 640;
+    transformRef.current = { x: width / 2, y: height / 2, k: 1 };
+  }, []);
+
+  const commitGraph = useCallback((nextNodes: GraphNode[], nextLinks: GraphLink[], focusNode: GraphNode | null) => {
+    nodesRef.current = nextNodes;
+    linksRef.current = nextLinks;
+    setSelectedNode(focusNode);
+    resetViewport();
+  }, [resetViewport]);
+
   // ── Load Preset or Live Search ────────────────────────────────────────────
   const loadPreset = useCallback((presetIdx: number) => {
+    setErrorMsg(null);
     const p = PRESET_CLUSTERS[presetIdx];
     const initialNodes: GraphNode[] = p.nodes.map(n => ({
       ...n,
       vx: (Math.random() - 0.5) * 2,
       vy: (Math.random() - 0.5) * 2,
       targetLink: n.type === 'file' ? `/file/${n.id === 'root' ? p.root : n.label.split(' ')[0]}`
-                : n.type === 'ip' ? `/ip/${n.label.split(' ')[0]}`
+                : n.type === 'ip' ? `/ip-address/${n.label.split(' ')[0]}`
                 : n.type === 'domain' ? `/domain/${n.label.split(' ')[0]}`
+                : n.type === 'url' ? `/url/${urlToBase64Id(n.label)}`
                 : undefined
     }));
-    setNodes(initialNodes);
-    setLinks(p.links);
-    setSelectedNode(initialNodes[0]);
-    transformRef.current = { x: 450, y: 320, k: 1 };
-  }, []);
+    commitGraph(initialNodes, p.links, initialNodes[0]);
+  }, [commitGraph]);
 
   // Live relationship discovery query
   const searchTargetGraph = useCallback(async (queryStr: string) => {
@@ -143,93 +171,204 @@ export const ThreatGraph: React.FC = () => {
       vx: 0,
       vy: 0,
       radius: 24,
-      color: 'var(--brand)',
-      targetLink: inType === 'hash' ? `/file/${q}` : inType === 'ip' ? `/ip/${q}` : inType === 'domain' ? `/domain/${q}` : `/url/${q}`
+      color: '#ff4500',
+      targetLink: inType === 'hash'
+        ? `/file/${encodeURIComponent(q)}`
+        : inType === 'ip'
+          ? `/ip-address/${encodeURIComponent(q)}`
+          : inType === 'domain'
+            ? `/domain/${encodeURIComponent(q)}`
+            : `/url/${urlToBase64Id(q)}`
     };
 
     const newNodes: GraphNode[] = [centerNode];
     const newLinks: GraphLink[] = [];
+    const seenIds = new Set<string>(['root']);
+
+    const addNode = (node: Omit<GraphNode, 'x' | 'y' | 'vx' | 'vy'>, linkLabel: string, idx: number, totalCount: number) => {
+      if (seenIds.has(node.id)) return;
+      seenIds.add(node.id);
+      const angle = (idx / Math.max(1, totalCount)) * Math.PI * 2;
+      const distance = 145 + (idx % 3) * 28;
+      newNodes.push({
+        ...node,
+        x: Math.cos(angle) * distance,
+        y: Math.sin(angle) * distance,
+        vx: 0,
+        vy: 0,
+      });
+      newLinks.push({ source: 'root', target: node.id, label: linkLabel });
+    };
 
     try {
-      const apiKey = import.meta.env.VITE_VT_API_KEY || '';
-      const backendBase = getBackendBase();
+      const vtSafe = async (vtPath: string): Promise<any | null> => {
+        try {
+          return await vtFetch<any>(vtPath);
+        } catch (err) {
+          if (err instanceof ApiError && (err.status === 401 || err.status === 429)) {
+            throw err;
+          }
+          return null;
+        }
+      };
 
-      // Helper: proxy VT GET through backend to avoid browser CORS blocks
-      const vtProxy = async (vtPath: string) => {
-        const r = await fetch(`${backendBase}/api/vt/proxy?path=${encodeURIComponent(vtPath)}`, {
-          headers: apiKey ? { 'x-apikey': apiKey } : {},
-        });
-        if (!r.ok) return null;
-        return r.json();
+      const applySummary = (entityJson: any) => {
+        const attrs = entityJson?.data?.attributes;
+        if (!attrs) return;
+        const mal = attrs.last_analysis_stats?.malicious || 0;
+        const susp = attrs.last_analysis_stats?.suspicious || 0;
+        centerNode.verdict = mal > 0 ? 'malicious' : susp > 0 ? 'suspicious' : 'clean';
+        centerNode.threatScore = Math.min(100, mal * 5 + susp * 2);
+        centerNode.tags = Array.isArray(attrs.tags) ? attrs.tags.slice(0, 6) : undefined;
+        if (mal > 0) centerNode.color = '#ff2a5f';
+        else if (susp > 0) centerNode.color = '#fb923c';
+        else centerNode.color = '#00ffa3';
       };
 
       if (inType === 'domain' || inType === 'ip') {
         const typeParam = inType === 'domain' ? 'domains' : 'ip_addresses';
-        const json = await vtProxy(`/${typeParam}/${encodeURIComponent(q)}/resolutions?limit=8`);
-        if (json?.data && Array.isArray(json.data)) {
-          json.data.forEach((r: any, idx: number) => {
-            const ip = r.attributes?.ip_address || r.id;
-            if (ip && ip !== q) {
-              const angle = (idx / json.data.length) * Math.PI * 2;
-              const distance = 140 + Math.random() * 40;
-              newNodes.push({
-                id: `res_${idx}`,
-                label: ip,
-                type: 'ip',
-                verdict: (r.attributes?.last_analysis_stats?.malicious || 0) > 0 ? 'malicious' : 'clean',
-                threatScore: (r.attributes?.last_analysis_stats?.malicious || 0) * 10,
-                details: `Resolved IP address from DNS history (Recorded: ${r.attributes?.date ? new Date(r.attributes.date * 1000).toLocaleDateString() : 'N/A'})`,
-                x: Math.cos(angle) * distance,
-                y: Math.sin(angle) * distance,
-                vx: 0,
-                vy: 0,
-                radius: 16,
-                color: '#fb923c',
-                targetLink: `/ip/${ip}`
-              });
-              newLinks.push({ source: 'root', target: `res_${idx}`, label: 'Resolves To' });
-            }
-          });
-        }
+        const [summaryJson, resJson, subJson, commJson] = await Promise.all([
+          vtSafe(`/${typeParam}/${encodeURIComponent(q)}`),
+          vtSafe(`/${typeParam}/${encodeURIComponent(q)}/resolutions?limit=8`),
+          inType === 'domain' ? vtSafe(`/domains/${encodeURIComponent(q)}/subdomains?limit=6`) : Promise.resolve(null),
+          vtSafe(`/${typeParam}/${encodeURIComponent(q)}/communicating_files?limit=4`),
+        ]);
+        applySummary(summaryJson);
+
+        const resolutions = Array.isArray(resJson?.data) ? resJson.data : [];
+        resolutions.forEach((r: any, idx: number) => {
+          const val = inType === 'domain' ? (r.attributes?.ip_address || r.id) : (r.attributes?.host_name || r.id);
+          if (!val || val === q) return;
+          const mal = r.attributes?.last_analysis_stats?.malicious || 0;
+          addNode({
+            id: `res_${val}`,
+            label: val,
+            type: inType === 'domain' ? 'ip' : 'domain',
+            verdict: mal > 0 ? 'malicious' : 'clean',
+            threatScore: Math.min(100, mal * 10),
+            details: `Passive DNS resolution (Recorded: ${r.attributes?.date ? new Date(r.attributes.date * 1000).toLocaleDateString() : 'N/A'})`,
+            radius: 16,
+            color: inType === 'domain' ? '#fb923c' : '#ff6b35',
+            targetLink: inType === 'domain' ? `/ip-address/${encodeURIComponent(val)}` : `/domain/${encodeURIComponent(val)}`
+          }, 'Resolves To', idx, Math.max(resolutions.length, 4));
+        });
+
+        const subdomains = Array.isArray(subJson?.data) ? subJson.data : [];
+        subdomains.forEach((s: any, idx: number) => {
+          const host = s.id;
+          if (!host || host === q) return;
+          const mal = s.attributes?.last_analysis_stats?.malicious || 0;
+          addNode({
+            id: `sub_${host}`,
+            label: host,
+            type: 'domain',
+            verdict: mal > 0 ? 'malicious' : 'clean',
+            threatScore: Math.min(100, mal * 10),
+            details: `Observed subdomain under ${q}`,
+            radius: 15,
+            color: '#ff6b35',
+            targetLink: `/domain/${encodeURIComponent(host)}`
+          }, 'Subdomain', idx + resolutions.length, resolutions.length + subdomains.length + 2);
+        });
+
+        const commFiles = Array.isArray(commJson?.data) ? commJson.data : [];
+        commFiles.forEach((f: any, idx: number) => {
+          const sha = f.id;
+          if (!sha) return;
+          const mal = f.attributes?.last_analysis_stats?.malicious || 0;
+          addNode({
+            id: `file_${sha}`,
+            label: f.attributes?.meaningful_name || `${sha.slice(0, 12)}...`,
+            type: 'file',
+            verdict: mal > 0 ? 'malicious' : 'clean',
+            threatScore: Math.min(100, mal * 5),
+            details: `Sample communicating with ${q} (SHA-256: ${sha})`,
+            radius: 15,
+            color: '#ff2a5f',
+            targetLink: `/file/${encodeURIComponent(sha)}`
+          }, 'Communicates', idx + resolutions.length + subdomains.length, resolutions.length + subdomains.length + commFiles.length + 1);
+        });
       } else if (inType === 'hash') {
-        const json = await vtProxy(`/files/${encodeURIComponent(q)}/contacted_ips?limit=8`);
-        if (json?.data && Array.isArray(json.data)) {
-          json.data.forEach((r: any, idx: number) => {
-            const ip = r.id;
-            const angle = (idx / json.data.length) * Math.PI * 2;
-            const distance = 140 + Math.random() * 40;
-            newNodes.push({
-              id: `cip_${idx}`,
-              label: ip,
-              type: 'ip',
-              verdict: (r.attributes?.last_analysis_stats?.malicious || 0) > 0 ? 'malicious' : 'clean',
-              threatScore: (r.attributes?.last_analysis_stats?.malicious || 0) * 10,
-              details: `Network egress connection from dynamic execution sandbox (${r.attributes?.country || 'Unknown Country'})`,
-              x: Math.cos(angle) * distance,
-              y: Math.sin(angle) * distance,
-              vx: 0,
-              vy: 0,
-              radius: 16,
-              color: '#fb923c',
-              targetLink: `/ip/${ip}`
-            });
-            newLinks.push({ source: 'root', target: `cip_${idx}`, label: 'Network Contact' });
-          });
+        const [summaryJson, ipsJson, domainsJson] = await Promise.all([
+          vtSafe(`/files/${encodeURIComponent(q)}`),
+          vtSafe(`/files/${encodeURIComponent(q)}/contacted_ips?limit=6`),
+          vtSafe(`/files/${encodeURIComponent(q)}/contacted_domains?limit=6`),
+        ]);
+        applySummary(summaryJson);
+
+        const ips = Array.isArray(ipsJson?.data) ? ipsJson.data : [];
+        const doms = Array.isArray(domainsJson?.data) ? domainsJson.data : [];
+        const totalRel = Math.max(1, ips.length + doms.length);
+
+        ips.forEach((r: any, idx: number) => {
+          const ip = r.id;
+          if (!ip) return;
+          const mal = r.attributes?.last_analysis_stats?.malicious || 0;
+          addNode({
+            id: `cip_${ip}`,
+            label: ip,
+            type: 'ip',
+            verdict: mal > 0 ? 'malicious' : 'clean',
+            threatScore: Math.min(100, mal * 10),
+            details: `Network egress connection from dynamic execution sandbox (${r.attributes?.country || 'Unknown Country'})`,
+            radius: 16,
+            color: '#fb923c',
+            targetLink: `/ip-address/${encodeURIComponent(ip)}`
+          }, 'Network Contact', idx, totalRel);
+        });
+
+        doms.forEach((d: any, idx: number) => {
+          const host = d.id;
+          if (!host) return;
+          const mal = d.attributes?.last_analysis_stats?.malicious || 0;
+          addNode({
+            id: `cdom_${host}`,
+            label: host,
+            type: 'domain',
+            verdict: mal > 0 ? 'malicious' : 'clean',
+            threatScore: Math.min(100, mal * 10),
+            details: `DNS query observed during sandbox execution`,
+            radius: 16,
+            color: '#ff6b35',
+            targetLink: `/domain/${encodeURIComponent(host)}`
+          }, 'Contacts Domain', ips.length + idx, totalRel);
+        });
+      } else {
+        const urlId = urlToBase64Id(q.startsWith('http') ? q : `https://${q}`);
+        const summaryJson = await vtSafe(`/urls/${urlId}`);
+        applySummary(summaryJson);
+        try {
+          const parsedUrl = new URL(q.startsWith('http') ? q : `https://${q}`);
+          addNode({
+            id: `host_${parsedUrl.hostname}`,
+            label: parsedUrl.hostname,
+            type: 'domain',
+            verdict: centerNode.verdict,
+            threatScore: centerNode.threatScore,
+            details: `Primary hostname extracted from URL`,
+            radius: 18,
+            color: '#ff6b35',
+            targetLink: `/domain/${encodeURIComponent(parsedUrl.hostname)}`
+          }, 'Hosted On', 0, 1);
+        } catch {
+          // ignore unparseable URL host
         }
       }
 
+      if (newNodes.length === 1) {
+        setErrorMsg(`No external relationship edges returned for "${q}" — showing pivot root node.`);
+      }
+      commitGraph(newNodes, newLinks, centerNode);
     } catch (err: any) {
       if (import.meta.env.DEV) console.error(err);
-      setErrorMsg('Failed to discover relationships for ' + q);
-      setNodes([]);
-      setLinks([]);
+      setErrorMsg(err?.message || `Failed to discover relationships for ${q}`);
+      commitGraph([centerNode], [], centerNode);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [commitGraph]);
 
   useEffect(() => {
-    // Defer the call out of the synchronous effect to avoid cascading renders
     const id = setTimeout(() => {
       if (initialQuery) {
         searchTargetGraph(initialQuery);
@@ -240,7 +379,7 @@ export const ThreatGraph: React.FC = () => {
     return () => clearTimeout(id);
   }, [initialQuery, searchTargetGraph, loadPreset]);
 
-  // ── Physics Simulation Step ───────────────────────────────────────────────
+  // ── Physics Simulation & 60fps Canvas Loop (ref-driven, zero frame re-renders) ──
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -250,121 +389,113 @@ export const ThreatGraph: React.FC = () => {
     let running = true;
 
     const tick = () => {
-      if (physicsRunning) {
-        setNodes(prevNodes => {
-          const updated = prevNodes.map(n => ({ ...n }));
-          const kRepel = 1600;
-          const kSpring = 0.04;
-          const damp = 0.88;
+      const activeNodes = nodesRef.current;
+      const activeLinks = linksRef.current;
+      const currentFilter = filterTypeRef.current;
 
-          // 1. Repulsion between all node pairs
-          for (let i = 0; i < updated.length; i++) {
-            for (let j = i + 1; j < updated.length; j++) {
-              const a = updated[i];
-              const b = updated[j];
-              const dx = b.x - a.x;
-              const dy = b.y - a.y;
-              const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-              if (dist < 350) {
-                const force = (kRepel / (dist * dist)) * (dist < 80 ? 2.5 : 1);
-                const fx = (dx / dist) * force;
-                const fy = (dy / dist) * force;
-                a.vx -= fx;
-                a.vy -= fy;
-                b.vx += fx;
-                b.vy += fy;
-              }
-            }
-          }
+      if (physicsRunningRef.current && activeNodes.length > 0) {
+        const kRepel = 1600;
+        const kSpring = 0.04;
+        const damp = 0.88;
 
-          // 2. Spring attraction along links
-          links.forEach(l => {
-            const source = updated.find(n => n.id === l.source);
-            const target = updated.find(n => n.id === l.target);
-            if (source && target) {
-              const dx = target.x - source.x;
-              const dy = target.y - source.y;
-              const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-              const targetDist = 130;
-              const force = (dist - targetDist) * kSpring;
+        for (let i = 0; i < activeNodes.length; i++) {
+          for (let j = i + 1; j < activeNodes.length; j++) {
+            const a = activeNodes[i];
+            const b = activeNodes[j];
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+            if (dist < 350) {
+              const force = (kRepel / (dist * dist)) * (dist < 80 ? 2.5 : 1);
               const fx = (dx / dist) * force;
               const fy = (dy / dist) * force;
-              source.vx += fx;
-              source.vy += fy;
-              target.vx -= fx;
-              target.vy -= fy;
+              a.vx -= fx;
+              a.vy -= fy;
+              b.vx += fx;
+              b.vy += fy;
             }
-          });
+          }
+        }
 
-          // 3. Center gravity pull
-          updated.forEach(n => {
-            if (n !== draggedNodeRef.current) {
-              n.vx -= n.x * 0.008;
-              n.vy -= n.y * 0.008;
-              n.vx *= damp;
-              n.vy *= damp;
-              n.x += n.vx;
-              n.y += n.vy;
-            }
-          });
+        const nodeById = new Map(activeNodes.map(n => [n.id, n]));
+        activeLinks.forEach(l => {
+          const source = nodeById.get(l.source);
+          const target = nodeById.get(l.target);
+          if (source && target) {
+            const dx = target.x - source.x;
+            const dy = target.y - source.y;
+            const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+            const targetDist = 135;
+            const force = (dist - targetDist) * kSpring;
+            const fx = (dx / dist) * force;
+            const fy = (dy / dist) * force;
+            source.vx += fx;
+            source.vy += fy;
+            target.vx -= fx;
+            target.vy -= fy;
+          }
+        });
 
-          return updated;
+        activeNodes.forEach(n => {
+          if (n !== draggedNodeRef.current) {
+            n.vx -= n.x * 0.008;
+            n.vy -= n.y * 0.008;
+            n.vx *= damp;
+            n.vy *= damp;
+            n.x += n.vx;
+            n.y += n.vy;
+          }
         });
       }
 
-      // ── Render Frame ──────────────────────────────────────────────────────
       const dpr = window.devicePixelRatio || 1;
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
-      if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
-        canvas.width = width * dpr;
-        canvas.height = height * dpr;
+      if (width > 0 && height > 0 && (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr))) {
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
       }
 
-      ctx.save();
-      ctx.scale(dpr, dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
-      // Apply Pan & Zoom Transform
+      ctx.save();
       const { x: panX, y: panY, k: scale } = transformRef.current;
       ctx.translate(panX, panY);
       ctx.scale(scale, scale);
 
-      // Draw Links
-      links.forEach(l => {
-        const source = nodes.find(n => n.id === l.source);
-        const target = nodes.find(n => n.id === l.target);
-        if (source && target) {
-          ctx.beginPath();
-          ctx.moveTo(source.x, source.y);
-          ctx.lineTo(target.x, target.y);
-          ctx.strokeStyle = 'rgba(129, 140, 248, 0.25)';
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
+      const nodeById = new Map(activeNodes.map(n => [n.id, n]));
+      activeLinks.forEach(l => {
+        const source = nodeById.get(l.source);
+        const target = nodeById.get(l.target);
+        if (!source || !target) return;
+        if (currentFilter !== 'all' && source.type !== currentFilter && target.type !== currentFilter) return;
 
-          // Link label
-          const midX = (source.x + target.x) / 2;
-          const midY = (source.y + target.y) / 2;
-          ctx.font = '9px monospace';
-          ctx.fillStyle = '#64748b';
-          ctx.textAlign = 'center';
-          ctx.fillText(l.label, midX, midY - 4);
-        }
+        ctx.beginPath();
+        ctx.moveTo(source.x, source.y);
+        ctx.lineTo(target.x, target.y);
+        ctx.strokeStyle = 'rgba(129, 140, 248, 0.25)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        const midX = (source.x + target.x) / 2;
+        const midY = (source.y + target.y) / 2;
+        ctx.font = '9px monospace';
+        ctx.fillStyle = '#64748b';
+        ctx.textAlign = 'center';
+        ctx.fillText(l.label, midX, midY - 4);
       });
 
-      // Draw Nodes
-      nodes.forEach(n => {
-        if (filterType !== 'all' && n.type !== filterType) return;
+      activeNodes.forEach(n => {
+        if (currentFilter !== 'all' && n.type !== currentFilter) return;
 
-        const isSelected = selectedNode?.id === n.id;
+        const isSelected = selectedNodeRef.current?.id === n.id;
 
-        // Outer glow
         ctx.beginPath();
         ctx.arc(n.x, n.y, n.radius + 8, 0, Math.PI * 2);
         ctx.fillStyle = isSelected ? `${n.color}40` : `${n.color}15`;
         ctx.fill();
 
-        // Main Node Body
         ctx.beginPath();
         ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
         ctx.fillStyle = n.color;
@@ -373,7 +504,6 @@ export const ThreatGraph: React.FC = () => {
         ctx.lineWidth = isSelected ? 2.5 : 1.5;
         ctx.stroke();
 
-        // Node Label
         ctx.font = isSelected ? 'bold 12px monospace' : '11px monospace';
         ctx.fillStyle = isSelected ? '#ffffff' : '#cbd5e1';
         ctx.textAlign = 'center';
@@ -394,7 +524,7 @@ export const ThreatGraph: React.FC = () => {
       running = false;
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
-  }, [links, nodes, filterType, physicsRunning, selectedNode]);
+  }, []);
 
   // ── Canvas Interaction Handlers ───────────────────────────────────────────
   const getCanvasCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -412,7 +542,9 @@ export const ThreatGraph: React.FC = () => {
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const { x, y } = getCanvasCoords(e);
-    const clickedNode = nodes.find(n => {
+    const currentFilter = filterTypeRef.current;
+    const clickedNode = nodesRef.current.find(n => {
+      if (currentFilter !== 'all' && n.type !== currentFilter) return false;
       const dx = n.x - x;
       const dy = n.y - y;
       return Math.sqrt(dx * dx + dy * dy) <= n.radius + 5;
@@ -420,7 +552,7 @@ export const ThreatGraph: React.FC = () => {
 
     if (clickedNode) {
       draggedNodeRef.current = clickedNode;
-      setSelectedNode(clickedNode);
+      setSelectedNode({ ...clickedNode });
     } else {
       isDraggingRef.current = true;
       dragStartRef.current = { x: e.clientX, y: e.clientY };
@@ -490,9 +622,9 @@ export const ThreatGraph: React.FC = () => {
           {/* Search Bar */}
           <form
             onSubmit={(e) => { e.preventDefault(); searchTargetGraph(targetInput); }}
-            style={{ display: 'flex', gap: '8px', flex: 1, maxWidth: '480px' }}
+            style={{ display: 'flex', gap: '8px', flex: '1 1 280px', maxWidth: '480px', flexWrap: 'wrap' }}
           >
-            <div style={{ position: 'relative', width: '100%' }}>
+            <div style={{ position: 'relative', flex: '1 1 180px' }}>
               <span className="material-symbols-outlined" style={{ position: 'absolute', left: '12px', top: '10px', color: '#64748b', fontSize: '18px' }}>search</span>
               <input
                 type="text"
@@ -531,7 +663,7 @@ export const ThreatGraph: React.FC = () => {
           </form>
 
           {/* Preset Clusters Selector */}
-          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '11px', color: '#64748b', fontFamily: 'var(--font-mono)' }}>DEMOS:</span>
             {PRESET_CLUSTERS.map((p, idx) => (
               <button
@@ -594,7 +726,7 @@ export const ThreatGraph: React.FC = () => {
               <span className="material-symbols-outlined" style={{ fontSize: '18px' }}>remove</span>
             </button>
             <button
-              onClick={() => { transformRef.current = { x: 450, y: 320, k: 1 }; }}
+              onClick={resetViewport}
               title="Reset View"
               style={{ background: 'none', border: 'none', color: '#94a3b8', padding: '6px', cursor: 'pointer', borderRadius: '4px' }}
             >
@@ -635,7 +767,7 @@ export const ThreatGraph: React.FC = () => {
         </div>
 
         {/* Legend */}
-        <div style={{ position: 'absolute', bottom: '16px', left: '16px', background: 'rgba(17, 25, 39, 0.9)', border: '1px solid #1e293b', borderRadius: '8px', padding: '10px 14px', zIndex: 10, display: 'flex', gap: '14px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
+        <div style={{ position: 'absolute', bottom: '16px', left: '16px', maxWidth: 'calc(100vw - 32px)', flexWrap: 'wrap', background: 'rgba(17, 25, 39, 0.9)', border: '1px solid #1e293b', borderRadius: '8px', padding: '10px 14px', zIndex: 10, display: 'flex', gap: '14px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><span style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#ff2a5f' }}></span> File / Hash</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><span style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#fb923c' }}></span> IP Address</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><span style={{ width: '10px', height: '10px', borderRadius: '50%', background: 'var(--brand-ember)' }}></span> Domain / Host</div>
@@ -649,6 +781,7 @@ export const ThreatGraph: React.FC = () => {
             top: '16px',
             right: '16px',
             width: '360px',
+            maxWidth: 'calc(100vw - 32px)',
             maxHeight: 'calc(100% - 32px)',
             background: '#111927',
             border: '1px solid #1e293b',

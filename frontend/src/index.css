@@ -46,22 +46,41 @@
   --glass-bg:          rgba(13, 10, 16, 0.72);
   --glass-border:      rgba(255, 69, 0, 0.18);
 
-  /* Legacy aliases (keep for existing component compat) */
+  /* Legacy & Component Aliases */
+  --bg:                var(--background);
+  --surface-3:         #251b2a;
+  --surface-hover:     rgba(255, 69, 0, 0.08);
   --primary:           var(--brand);
   --primary-dim:       var(--brand-dim);
   --primary-glow:      var(--brand-glow);
+  --primary-border:    rgba(255, 69, 0, 0.35);
   --secondary:         var(--status-malicious);
   --secondary-dim:     var(--status-mal-dim);
   --success:           var(--status-clean);
   --success-dim:       var(--status-cln-dim);
+  --success-border:    rgba(0, 232, 122, 0.32);
   --warn:              var(--status-suspicious);
+  --warning:           var(--status-suspicious);
   --warn-dim:          var(--status-sus-dim);
+  --warn-border:       rgba(255, 140, 0, 0.35);
+  --danger:            var(--status-malicious);
+  --danger-dim:        var(--status-mal-dim);
+  --danger-border:     rgba(255, 42, 95, 0.35);
   --border-accent:     var(--border-2);
+  --border-strong:     rgba(255, 69, 0, 0.35);
+  --border-focus:      var(--brand);
   --accent:            var(--brand-ember);
   --accent-dim:        rgba(255,107, 53, 0.14);
+  --accent-border:     rgba(255,107, 53, 0.35);
   --text:              var(--on-surface);
   --text-2:            var(--on-surface-2);
   --text-3:            var(--on-surface-3);
+  --on-surface-variant: var(--on-surface-2);
+  --t-fast:            var(--transition-fast);
+  --scan-file:         #ff4500;
+  --scan-url:          #ff8c00;
+  --scan-domain:       #e8192c;
+  --scan-ip:           #ff6b35;
 
   /* ── Typography ──────────────────────────────────────────────────────── */
   --font-display: 'Playfair Display', serif;
@@ -128,8 +147,6 @@ body {
   line-height: 1.5;
   overflow-x: hidden;
   min-height: 100vh;
-  /* Custom text selection */
-  selection-color: rgba(255, 69, 0, 0.35);
 }
 
 ::selection {
@@ -311,6 +328,7 @@ body {
 .text-amber       { color: var(--brand-amber); }
 .text-primary     { color: var(--brand); }
 .text-on-surface  { color: var(--on-surface); }
+.text-on-surface-variant { color: var(--on-surface-2); }
 .text-muted       { color: var(--on-surface-3); }
 .text-success     { color: var(--status-clean); }
 .text-danger      { color: var(--status-malicious); }
@@ -463,11 +481,6 @@ body {
   transform: rotateX(5deg) rotateY(-5deg) scale(1.02);
 }
 
-@keyframes shimmer {
-  0% { background-position: -200% 0; }
-  100% { background-position: 200% 0; }
-}
-
 .nav::before {
   content: '';
   position: absolute;
@@ -608,6 +621,90 @@ body {
   box-shadow: 0 0 16px var(--brand-dim);
 }
 
+.btn-ghost {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--on-surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--transition-fast);
+}
+.btn-ghost:hover {
+  background: var(--brand-dim);
+  border-color: var(--brand);
+  color: var(--on-surface);
+}
+
+.custom-scrollbar::-webkit-scrollbar { width: 5px; height: 5px; }
+.custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(255, 69, 0, 0.35);
+  border-radius: 3px;
+}
+
+.scan-type-glow {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(ellipse 65% 45% at 50% 10%, var(--scan-glow, rgba(255, 69, 0, 0.07)) 0%, transparent 70%);
+}
+.scan-theme-file   { --scan-glow: rgba(255, 69, 0, 0.08); }
+.scan-theme-url    { --scan-glow: rgba(255, 140, 0, 0.08); }
+.scan-theme-domain { --scan-glow: rgba(232, 25, 44, 0.08); }
+.scan-theme-ip     { --scan-glow: rgba(255, 107, 53, 0.08); }
+
+@keyframes fadeInRight {
+  from { opacity: 0; transform: translateX(16px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+
+.docs-layout {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  gap: 32px;
+  align-items: flex-start;
+}
+.docs-toc {
+  position: sticky;
+  top: 96px;
+}
+.ioc-layout {
+  display: grid;
+  grid-template-columns: 380px 1fr;
+  gap: 24px;
+  align-items: flex-start;
+}
+.split-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+.stats-four-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+@media (max-width: 960px) {
+  .docs-layout,
+  .ioc-layout,
+  .split-two-col {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  .docs-toc {
+    position: static;
+  }
+}
+@media (max-width: 640px) {
+  .stats-four-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
 /* ==========================================================================
    Input Fields
    ========================================================================== */
@@ -669,8 +766,7 @@ body {
 .scanner-tab:hover {
   color: var(--on-surface);
   background: linear-gradient(135deg, rgba(232, 25, 44, 0.08) 0%, rgba(13, 10, 16, 0) 100%);
-  border: 1px solid var(--deep-glow);
-  box-shadow: inset 0 0 40px var(--deep-dim);
+  box-shadow: inset 0 0 24px var(--deep-dim);
 }
 
 /* ── 3D Tilt Utilities ─────────────────────────────────────────────────── */

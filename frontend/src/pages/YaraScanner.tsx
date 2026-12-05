@@ -1,5 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import { PageHeader } from '../components/PageHeader';
+import { vtFetch } from '../services/api';
+import { parseYaraRule, matchRuleAgainstContent, MatchResult } from '../components/YaraScannerModule';
 
 // ── Built-in YARA Rule Examples ──────────────────────────────────────────────
 const EXAMPLE_RULES: Array<{ name: string; label: string; rule: string }> = [
@@ -97,92 +99,7 @@ const EXAMPLE_RULES: Array<{ name: string; label: string; rule: string }> = [
   },
 ];
 
-// ── Lightweight client-side YARA-like string matcher ─────────────────────────
-interface StringDef {
-  name: string;
-  pattern: string;
-  nocase: boolean;
-}
-
-interface ParsedRule {
-  ruleName: string;
-  meta: Record<string, string>;
-  strings: StringDef[];
-  conditionRaw: string;
-}
-
-interface MatchResult {
-  ruleName: string;
-  meta: Record<string, string>;
-  matchedStrings: Array<{ name: string; pattern: string; matchedValue: string }>;
-  verdict: 'MATCH' | 'NO MATCH';
-}
-
-function parseYaraRule(ruleText: string): ParsedRule[] {
-  const rules: ParsedRule[] = [];
-  const ruleRegex = /rule\s+(\w+)\s*\{([\s\S]*?)\}/gm;
-  let match;
-  while ((match = ruleRegex.exec(ruleText)) !== null) {
-    const ruleName = match[1];
-    const body = match[2];
-    const meta: Record<string, string> = {};
-    const metaBlock = body.match(/meta:([\s\S]*?)(?=strings:|condition:|$)/);
-    if (metaBlock) {
-      const metaLines = metaBlock[1].matchAll(/(\w+)\s*=\s*"([^"]*)"/g);
-      for (const ml of metaLines) meta[ml[1]] = ml[2];
-    }
-    const strings: StringDef[] = [];
-    const strBlock = body.match(/strings:([\s\S]*?)(?=condition:|$)/);
-    if (strBlock) {
-      const strLines = strBlock[1].matchAll(/(\$\w+)\s*=\s*"([^"]*)"(\s+nocase)?/g);
-      for (const sl of strLines) {
-        strings.push({ name: sl[1], pattern: sl[2], nocase: !!sl[3] });
-      }
-    }
-    const condMatch = body.match(/condition:([\s\S]*)/);
-    const conditionRaw = condMatch ? condMatch[1].trim() : '';
-    rules.push({ ruleName, meta, strings, conditionRaw });
-  }
-  return rules;
-}
-
-function matchRuleAgainstContent(rule: ParsedRule, content: string): MatchResult {
-  const matchedStrings: MatchResult['matchedStrings'] = [];
-
-  for (const strDef of rule.strings) {
-    const searchContent = strDef.nocase ? content.toLowerCase() : content;
-    const searchPattern = strDef.nocase ? strDef.pattern.toLowerCase() : strDef.pattern;
-    const idx = searchContent.indexOf(searchPattern);
-    if (idx !== -1) {
-      matchedStrings.push({
-        name: strDef.name,
-        pattern: strDef.pattern,
-        matchedValue: content.substring(Math.max(0, idx - 10), Math.min(content.length, idx + strDef.pattern.length + 10))
-      });
-    }
-  }
-
-  // Evaluate simple conditions
-  const cond = rule.conditionRaw;
-  let verdict: 'MATCH' | 'NO MATCH' = 'NO MATCH';
-
-  if (cond.includes('all of them')) {
-    verdict = matchedStrings.length === rule.strings.length ? 'MATCH' : 'NO MATCH';
-  } else {
-    const nOfMatch = cond.match(/(\d+)\s+of\s+them/);
-    const nOfStringsMatch = cond.match(/(\d+)\s+of\s+\(([^)]+)\)/);
-    if (nOfMatch) {
-      verdict = matchedStrings.length >= parseInt(nOfMatch[1]) ? 'MATCH' : 'NO MATCH';
-    } else if (nOfStringsMatch) {
-      // count how many named strings matched
-      verdict = matchedStrings.length >= parseInt(nOfStringsMatch[1]) ? 'MATCH' : 'NO MATCH';
-    } else if (matchedStrings.length > 0) {
-      verdict = 'MATCH';
-    }
-  }
-
-  return { ruleName: rule.ruleName, meta: rule.meta, matchedStrings, verdict };
-}
+// Shared parser & boolean condition evaluator imported from YaraScannerModule.tsx
 
 // ── YARA Scanner Page ─────────────────────────────────────────────────────────
 export const YaraScanner: React.FC = () => {
@@ -251,12 +168,7 @@ export const YaraScanner: React.FC = () => {
 
       if (inputMode === 'hash') {
         if (!hashInput.trim()) throw new Error('Enter a file hash to scan.');
-        const apiKey = import.meta.env.VITE_VT_API_KEY || '';
-        const res = await fetch(`https://www.virustotal.com/api/v3/files/${encodeURIComponent(hashInput.trim())}`, {
-          headers: apiKey ? { 'x-apikey': apiKey } : undefined
-        });
-        if (!res.ok) throw new Error(`Threat lookup failed: ${res.status === 404 ? 'File not found in threat intelligence database.' : `HTTP ${res.status}`}`);
-        const vtData = await res.json();
+        const vtData = await vtFetch<any>(`/files/${encodeURIComponent(hashInput.trim())}`);
         setVtFileData(vtData);
         content = buildScanContent(vtData);
       } else {
@@ -290,7 +202,7 @@ export const YaraScanner: React.FC = () => {
           description="Write or load a YARA rule and match it against a file hash or raw text. In-browser pattern matching against real threat signatures."
         />
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px' }}>
+        <div className="split-two-col">
 
           {/* Left Panel — Rule Editor */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -463,7 +375,7 @@ export const YaraScanner: React.FC = () => {
 
                       {r.meta.severity && (
                         <div style={{ marginTop: '8px' }}>
-                          <span style={{ padding: '2px 8px', borderRadius: '4px', fontFamily: 'var(--font-mono)', fontSize: '10px', fontWeight: 700, letterSpacing: '0.1em', background: r.meta.severity === 'critical' ? 'rgba(255,0,60,0.15)' : r.meta.severity === 'high' ? 'rgba(255,100,0,0.15)' : 'rgba(255,179,0,0.15)', color: r.meta.severity === 'critical' ? 'var(--secondary)' : r.meta.severity === 'high' ? '#ff6400' : '#ffb300', border: '1px solid currentColor', borderColor: 'inherit' }}>
+                          <span style={{ padding: '2px 8px', borderRadius: '4px', fontFamily: 'var(--font-mono)', fontSize: '10px', fontWeight: 700, letterSpacing: '0.1em', background: r.meta.severity === 'critical' ? 'rgba(255,0,60,0.15)' : r.meta.severity === 'high' ? 'rgba(255,100,0,0.15)' : 'rgba(255,179,0,0.15)', color: r.meta.severity === 'critical' ? 'var(--secondary)' : r.meta.severity === 'high' ? '#ff6400' : '#ffb300', border: '1px solid currentColor' }}>
                             {r.meta.severity.toUpperCase()}
                           </span>
                         </div>

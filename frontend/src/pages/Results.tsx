@@ -17,6 +17,8 @@ import {
   getUrlReport, 
   scanUrl,
   lookupIpGeo,
+  urlToBase64Id,
+  vtFetch,
   NormalizedAnalysis, 
   NormalizedFile, 
   NormalizedDomain,
@@ -69,14 +71,40 @@ import { formatRelativeTime, formatBytes } from '../utils/sanitize';
 
 type Tab = 'DETECTION' | 'DETAILS' | 'STATIC_ANALYSIS' | 'DYNAMIC_ANALYSIS' | 'RELATIONS' | 'COMMUNITY' | 'SUMMARY' | 'BEHAVIOR';
 
+const toEpochMs = (ts: number): number => (ts < 1e11 ? ts * 1000 : ts);
+
+function buildLocalFileResult(file: File, hash: string): NormalizedFile {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return {
+    id: hash,
+    sha256: hash,
+    sha1: '',
+    md5: '',
+    name: file.name || 'Local Sample',
+    names: file.name ? [file.name] : ['Local Sample'],
+    size: file.size || 0,
+    type: file.name?.includes('.') ? file.name.split('.').pop()?.toUpperCase() || 'FILE' : 'FILE',
+    mimeType: file.type || '',
+    firstSeen: nowSec,
+    lastSeen: nowSec,
+    timesSubmitted: 1,
+    verdict: 'clean',
+    stats: { malicious: 0, suspicious: 0, harmless: 0, undetected: 0, timeout: 0 },
+    tags: ['local-forensics'],
+    engines: [],
+    comments: []
+  };
+}
+
 export const Results: React.FC = () => {
   const location = useLocation();
-  const { id: pathId, hash: pathHash, query: pathQuery, tab } = useParams();
+  const { id: pathId, hash: pathHash, query: pathQuery, tab, '*': wildcardPath } = useParams();
   const [searchParams] = useSearchParams();
   
   const uploadedFile = location.state?.uploadedFile as File | undefined;
+  const bypassVt = Boolean(location.state?.bypassVt);
   
-  const rawTarget = pathId || pathHash || pathQuery || searchParams.get('id') || searchParams.get('hash') || searchParams.get('q') || searchParams.get('query') || '';
+  const rawTarget = pathId || pathHash || pathQuery || wildcardPath || searchParams.get('id') || searchParams.get('hash') || searchParams.get('q') || searchParams.get('query') || '';
 
   const [loading, setLoading] = useState(true);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
@@ -101,6 +129,7 @@ export const Results: React.FC = () => {
   const [communityVote, setCommunityVote] = useState<'up' | 'down' | null>(null);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [liveAiSummary, setLiveAiSummary] = useState<string | null>(null);
 
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -127,10 +156,10 @@ export const Results: React.FC = () => {
 
   useEffect(() => {
     if (tab) {
-      const upperTab = tab.toUpperCase() as Tab;
-      if (['DETECTION', 'DETAILS', 'STATIC_ANALYSIS', 'DYNAMIC_ANALYSIS', 'RELATIONS', 'COMMUNITY', 'SUMMARY'].includes(upperTab)) {
+      const mapped = tab.toUpperCase() === 'BEHAVIOR' ? 'DYNAMIC_ANALYSIS' : tab.toUpperCase();
+      if (['DETECTION', 'DETAILS', 'STATIC_ANALYSIS', 'DYNAMIC_ANALYSIS', 'RELATIONS', 'COMMUNITY', 'SUMMARY'].includes(mapped)) {
         // eslint-disable-next-line react-hooks/set-state-in-effect
-        setActiveTab(upperTab);
+        setActiveTab(mapped as Tab);
       }
     }
   }, [tab]);
@@ -155,16 +184,17 @@ export const Results: React.FC = () => {
   );
 
   // Auto-correct active tab when data resolves and confirms scan type
-  // (e.g., user arrived with ?tab=BEHAVIOR but it's a URL scan)
+  // (e.g., user arrived with ?tab=STATIC_ANALYSIS/DYNAMIC_ANALYSIS/BEHAVIOR on a non-file scan)
   useEffect(() => {
     const _isUrlScan = Boolean(!isFile && (isUrlRoute || isUrlToken || detected === 'url' || (analysisResult && !analysisResult.hash)));
-    if (!isFile && activeTab === 'BEHAVIOR') {
+    const nextTab: Tab | null =
+      !isFile && (activeTab === 'BEHAVIOR' || activeTab === 'STATIC_ANALYSIS' || activeTab === 'DYNAMIC_ANALYSIS')
+        ? (_isUrlScan ? 'DETAILS' : 'DETECTION')
+        : (_isUrlScan && activeTab === 'DETECTION' ? 'DETAILS' : null);
+
+    if (nextTab) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      setActiveTab('DETECTION');
-    }
-    if (_isUrlScan && activeTab === 'DETECTION') {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setActiveTab('DETAILS');
+      setActiveTab(nextTab);
     }
   }, [isFile, isUrlRoute, isUrlToken, detected, analysisResult, activeTab]);
 
@@ -174,6 +204,14 @@ export const Results: React.FC = () => {
     setElapsedSec(0);
     setLiveEngineCount(0);
     setLiveStage('Initializing threat intelligence handshake...');
+    setAnalysisResult(null);
+    setFileResult(null);
+    setDomainResult(null);
+    setIpResult(null);
+    setBehaviorData(null);
+    setPhishResult(null);
+    setWebfoxResult(null);
+    setLiveAiSummary(null);
 
     const target = rawTarget.trim();
     if (!target) {
@@ -182,6 +220,7 @@ export const Results: React.FC = () => {
     }
 
     const isUrlToken = target.startsWith('u-') || target.startsWith('http://') || target.startsWith('https://');
+    const isUrlReportId = isUrlRoute && !isUrlToken && !target.includes('.') && target.length >= 8;
     const isHash = !isUrlToken && isValidHash(target);
     const isIp = isValidIp(target);
     const detected = detectInputType(target);
@@ -195,7 +234,7 @@ export const Results: React.FC = () => {
     }
 
     // ── Check Fast Cache first (unless forced fresh) ───────────────────────
-    if (!forceFresh) {
+    if (!forceFresh && !bypassVt) {
       const cached = getCachedItem<any>(target);
       if (cached) {
         if (cached.sha256 || cached.names) setFileResult(cached);
@@ -213,16 +252,31 @@ export const Results: React.FC = () => {
     }, 1000);
 
     try {
-      // ── 1. Cryptographic Hash Search (Direct File Lookup) ─────────────────
+      // ── 1. Cryptographic Hash Search / Bypass-VT Local Forensics ──────────
       if (isHash) {
+        if (bypassVt && uploadedFile) {
+          setLiveStage('Running local multi-format forensics for large sample...');
+          const localData = buildLocalFileResult(uploadedFile, target);
+          setFileResult(localData);
+          addScanHistoryItem({
+            id: localData.id,
+            target,
+            type: 'file',
+            name: localData.name,
+            hash: localData.sha256,
+            verdict: 'clean',
+            threatScore: 0,
+            maliciousCount: 0,
+            totalEngines: 0,
+            fileSize: localData.size
+          });
+          return;
+        }
+
         setLiveStage('Querying global multi-vendor antivirus database for hash signatures...');
-        const apiKey = import.meta.env.VITE_VT_API_KEY || '';
-        const backendBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
         const [fileData, behaviorRes] = await Promise.allSettled([
           lookupHash(target),
-          fetch(`${backendBase}/api/vt/proxy?path=${encodeURIComponent(`/files/${target}/behaviours?limit=5`)}`, {
-            headers: apiKey ? { 'x-apikey': apiKey } : {}
-          }).then(r => r.ok ? r.json() : null)
+          vtFetch<any>(`/files/${encodeURIComponent(target)}/behaviours?limit=5`)
         ]);
 
         if (fileData.status === 'fulfilled') {
@@ -246,6 +300,10 @@ export const Results: React.FC = () => {
             totalEngines: data.engines?.length || 70,
             fileSize: data.size
           });
+        } else if (uploadedFile) {
+          setLiveStage('Hash not indexed on VT — running local ThreatAtlas file forensics...');
+          const localData = buildLocalFileResult(uploadedFile, target);
+          setFileResult(localData);
         } else {
           throw new Error('Failed to retrieve file analysis. Please verify the hash.');
         }
@@ -271,13 +329,9 @@ export const Results: React.FC = () => {
           try {
             setLiveStage('Fetching full VT file report...');
             // Fetch the comprehensive file report which includes TRiD, Magic, Signature, etc.
-            const apiKey = import.meta.env.VITE_VT_API_KEY || '';
-            const backendBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
             const [fullFileData, behaviorRes] = await Promise.allSettled([
               lookupHash(analysisData.hash),
-              fetch(`${backendBase}/api/vt/proxy?path=${encodeURIComponent(`/files/${analysisData.hash}/behaviours?limit=5`)}`, {
-                headers: apiKey ? { 'x-apikey': apiKey } : {}
-              }).then(r => r.ok ? r.json() : null)
+              vtFetch<any>(`/files/${encodeURIComponent(analysisData.hash)}/behaviours?limit=5`)
             ]);
 
             if (fullFileData.status === 'fulfilled') {
@@ -433,7 +487,33 @@ export const Results: React.FC = () => {
         return;
       }
 
-      // ── 5. URL Search / Direct Submission ─────────────────────────────────
+      // ── 5. URL Search / Direct Submission or URL Report ID ────────────────
+      if (isUrlReportId) {
+        setLiveStage('Fetching URL threat report by URL identifier...');
+        const report = await getUrlReport(target);
+        setAnalysisResult(report);
+        setCachedItem(target, report);
+        if (report.url) {
+          setPhishResult(await analyzePhishGuardLive(report.url));
+          setIsWebfoxLoading(true);
+          runWebFoxRecon(report.url)
+            .then(wf => setWebfoxResult(wf))
+            .catch(() => {})
+            .finally(() => setIsWebfoxLoading(false));
+        }
+        addScanHistoryItem({
+          id: report.id || target,
+          target: report.url || target,
+          type: 'url',
+          name: report.url || target,
+          verdict: report.verdict || ((report.stats?.malicious || 0) > 0 ? 'malicious' : 'clean'),
+          threatScore: report.stats?.malicious || 0,
+          maliciousCount: report.stats?.malicious || 0,
+          totalEngines: report.engines?.length || 70
+        });
+        return;
+      }
+
       setLiveStage('Evaluating URL structure, HTTP response headers, and phishing telemetry...');
       const targetUrl = target.startsWith('http') ? target : `https://${target}`;
       setPhishResult(await analyzePhishGuardLive(targetUrl));
@@ -775,8 +855,14 @@ export const Results: React.FC = () => {
   const emailForensics = isFile && fileResult && fileCategory === 'email' && !isImage ? extractEmailForensics(fileResult) : null;
   const pcapForensics = isFile && fileResult && fileCategory === 'pcap' && !isImage ? extractPcapForensics(fileResult) : null;
   const magicDiscrepancy = isFile && fileResult ? detectMagicDiscrepancy(fileResult, targetClean) : null;
-
-  const hasSpecializedFileModule = Boolean(isImage || audioForensics || videoForensics || docForensics || archiveForensics || peForensics || elfForensics || apkForensics || emailForensics || pcapForensics);
+  const isPdfDoc = Boolean(
+    isFile && (
+      uploadedFile?.type === 'application/pdf' ||
+      uploadedFile?.name.toLowerCase().endsWith('.pdf') ||
+      (fileResult?.mimeType || '').includes('pdf') ||
+      (fileResult?.name || targetClean).toLowerCase().endsWith('.pdf')
+    )
+  );
 
   const handleExportPdf = async () => {
     const data = fileResult || analysisResult || domainResult || ipResult;
@@ -784,7 +870,7 @@ export const Results: React.FC = () => {
     setIsExportingPdf(true);
     setShowMoreMenu(false);
     try {
-      const summaryText = score > 0 
+      const fallbackSummaryText = score > 0 
         ? `VERDICT: CRITICAL / SUSPICIOUS (${score}/${total} vendors flagged malicious). Target exhibits indicators of compromise (IOC), suspicious signature patterns, or hostile communication telemetry.\n* Immediate Action: Quarantine endpoint, block SHA-256 hash/IP at firewall boundary, and inspect SIEM/EDR logs.`
         : `VERDICT: VERIFIED CLEAN (0/${total} detections). Zero security vendors flagged this ${targetCategory}.\n* Structural headers and telemetry check out cleanly. Safe to use under baseline corporate policy.`;
 
@@ -794,7 +880,7 @@ export const Results: React.FC = () => {
         targetName: displayTitle,
         score,
         total,
-        aiSummaryText: summaryText,
+        aiSummaryText: liveAiSummary || fallbackSummaryText,
         imageForensics,
         audioForensics,
         videoForensics,
@@ -806,6 +892,7 @@ export const Results: React.FC = () => {
         emailForensics,
         pcapForensics,
         webfoxResult,
+        certInfo: webfoxResult?.sslCert,
         yaraMatches: isFile ? fileResult?.extended?.crowdsourcedYara : undefined
       });
     } catch (err) {
@@ -837,8 +924,8 @@ export const Results: React.FC = () => {
   };
 
   const handleTabChange = (t: Tab) => {
-    // Guard: BEHAVIOR tab is only valid for file scans
-    if (t === 'BEHAVIOR' && !isFile) return;
+    // Guard: STATIC_ANALYSIS / DYNAMIC_ANALYSIS / BEHAVIOR tabs are only valid for file scans
+    if ((t === 'BEHAVIOR' || t === 'STATIC_ANALYSIS' || t === 'DYNAMIC_ANALYSIS') && !isFile) return;
     setActiveTab(t);
   };
 
@@ -1126,7 +1213,10 @@ export const Results: React.FC = () => {
                       </button>
 
                       <button
-                        onClick={() => { setShowMoreMenu(false); navigate('/threat-graph'); }}
+                        onClick={() => {
+                          setShowMoreMenu(false);
+                          navigate(`/threat-graph?q=${encodeURIComponent(displayTitle)}`);
+                        }}
                         style={{
                           background: 'none', border: 'none', color: '#cbd5e1', padding: '8px 12px',
                           textAlign: 'left', fontSize: '12px', fontFamily: 'var(--font-mono)', cursor: 'pointer',
@@ -1142,7 +1232,14 @@ export const Results: React.FC = () => {
                       <button
                         onClick={() => {
                           setShowMoreMenu(false);
-                          window.open(`https://www.virustotal.com/gui/${isFile ? 'file' : isDomainScan ? 'domain' : isIpScan ? 'ip-address' : 'url'}/${encodeURIComponent(targetClean)}`, '_blank');
+                          const vtId = isFile
+                            ? (fileResult?.sha256 || analysisResult?.hash || targetClean)
+                            : isDomainScan
+                              ? (domainResult?.domain || targetClean)
+                              : isIpScan
+                                ? (ipResult?.ip || targetClean)
+                                : (analysisResult?.url ? urlToBase64Id(analysisResult.url) : targetClean);
+                          window.open(`https://www.virustotal.com/gui/${isFile ? 'file' : isDomainScan ? 'domain' : isIpScan ? 'ip-address' : 'url'}/${encodeURIComponent(vtId)}`, '_blank', 'noopener,noreferrer');
                         }}
                         style={{
                           background: 'none', border: 'none', color: '#cbd5e1', padding: '8px 12px',
@@ -1260,7 +1357,7 @@ export const Results: React.FC = () => {
                     <div style={{ fontSize: '11px', color: '#64748b', textTransform: 'uppercase', fontFamily: 'var(--font-mono)' }}>Last Analysis Date</div>
                     <div 
                       style={{ fontSize: '13px', color: '#e2e8f0', fontFamily: 'var(--font-mono)', marginTop: '2px' }}
-                      title={new Date(lastAnalysisTs * 1000).toUTCString()}
+                      title={new Date(toEpochMs(lastAnalysisTs)).toUTCString()}
                     >
                       {formatRelativeTime(lastAnalysisTs)}
                     </div>
@@ -1297,11 +1394,12 @@ export const Results: React.FC = () => {
           overflowX: 'auto',
           scrollbarWidth: 'none',
         }}>
-          {/* Context-sensitive tabs: BEHAVIOR only for file scans */}
-          {(['DETECTION', 'DETAILS', ...(isFile ? ['BEHAVIOR'] : []), 'RELATIONS', 'COMMUNITY', 'SUMMARY'] as Tab[])
+          {/* Context-sensitive tabs: STATIC_ANALYSIS & DYNAMIC_ANALYSIS only for file scans */}
+          {(['DETECTION', 'DETAILS', ...(isFile ? ['STATIC_ANALYSIS', 'DYNAMIC_ANALYSIS'] : []), 'RELATIONS', 'COMMUNITY', 'SUMMARY'] as Tab[])
             .filter(t => !(targetCategory === 'url' && t === 'DETECTION'))
             .map((t) => {
             const isActive = activeTab === t;
+            const tabLabel = t === 'STATIC_ANALYSIS' ? 'STATIC ANALYSIS' : t === 'DYNAMIC_ANALYSIS' ? 'DYNAMIC ANALYSIS' : t;
             return (
               <button
                 key={t}
@@ -1323,7 +1421,7 @@ export const Results: React.FC = () => {
                 onMouseEnter={(e) => { if (!isActive) e.currentTarget.style.color = '#fff'; }}
                 onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.color = '#94a3b8'; }}
               >
-                {t}
+                {tabLabel}
               </button>
             );
           })}
@@ -1382,7 +1480,7 @@ export const Results: React.FC = () => {
             {/* 1. URL SCAN DETAILS (NO FILE HASHES, NO YARA, NO PE)               */}
             {/* ─────────────────────────────────────────────────────────────────── */}
             {isUrlScan && (
-              <div style={{ gridColumn: 'span 12', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+              <div className="col-span-12" style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
                 
                 {/* 1A. URL & HTTP Telemetry Properties */}
                 <div style={{ background: '#111927', border: '1px solid #1e293b', borderRadius: '10px', padding: '28px 32px' }}>
@@ -1472,7 +1570,7 @@ export const Results: React.FC = () => {
                 )}
 
                 {/* 1C. SSL / TLS Certificate Inspector */}
-                <CertInspectorCard domain={analysisResult?.url || targetClean} />
+                <CertInspectorCard domain={analysisResult?.url || targetClean} certInfo={webfoxResult?.sslCert} />
 
                 {/* 1D. PhishGuard & WebFox Live Modules */}
                 {phishResult && <PhishGuardCard result={phishResult} url={analysisResult?.url || targetClean} />}
@@ -1520,7 +1618,7 @@ export const Results: React.FC = () => {
                       <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid rgba(255,255,255,0.03)', paddingBottom: '10px' }}>
                         <div style={{ color: '#94a3b8', fontSize: '13px', fontFamily: 'var(--font-mono)' }}>Creation Date</div>
                         <div style={{ color: '#cbd5e1', fontSize: '13px', fontFamily: 'var(--font-mono)' }}>
-                          {new Date(domainResult.creation * 1000).toUTCString()} ({formatRelativeTime(domainResult.creation)})
+                          {new Date(toEpochMs(domainResult.creation)).toUTCString()} ({formatRelativeTime(domainResult.creation)})
                         </div>
                       </div>
                     ) : null}
@@ -1529,7 +1627,7 @@ export const Results: React.FC = () => {
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <div style={{ color: '#94a3b8', fontSize: '13px', fontFamily: 'var(--font-mono)' }}>Expiration Date</div>
                         <div style={{ color: '#cbd5e1', fontSize: '13px', fontFamily: 'var(--font-mono)' }}>
-                          {new Date(domainResult.expiration * 1000).toUTCString()}
+                          {new Date(toEpochMs(domainResult.expiration)).toUTCString()}
                         </div>
                       </div>
                     ) : null}
@@ -1537,7 +1635,7 @@ export const Results: React.FC = () => {
                 </div>
 
                 {/* 2B. SSL / TLS Certificate Inspector */}
-                <CertInspectorCard domain={domainResult?.domain || targetClean} />
+                <CertInspectorCard domain={domainResult?.domain || targetClean} certInfo={webfoxResult?.sslCert} />
 
                 {/* 2C. PhishGuard & WebFox Live Modules */}
                 {phishResult && <PhishGuardCard result={phishResult} url={domainResult?.domain || targetClean} />}
@@ -1625,9 +1723,9 @@ export const Results: React.FC = () => {
                       {[
                         ...(magicDiscrepancy?.hasDiscrepancy ? [{ id: 'details-magic-alert', label: '⚠️ Masquerading Alert' }] : []),
                         ...(isImage && imageForensics ? [{ id: 'details-image-forensics', label: '🖼️ Image Forensics & Stego' }] : []),
-                        ...(audioForensics ? [{ id: 'details-audio-forensics', label: '🎧 Audio Stream & ID3 Forensics' }] : []),
-                        ...(videoForensics ? [{ id: 'details-video-forensics', label: '🎬 Video Stream & Codecs' }] : []),
-                        ...(docForensics ? [{ id: 'details-doc-forensics', label: '📄 Document Security & Macros' }] : []),
+                        ...(isFile && fileCategory === 'audio' && uploadedFile ? [{ id: 'details-audio-forensics', label: '🎧 Audio Stream & ID3 Forensics' }] : []),
+                        ...(isFile && fileCategory === 'video' && uploadedFile ? [{ id: 'details-video-forensics', label: '🎬 Video Stream & Codecs' }] : []),
+                        ...(isPdfDoc && uploadedFile ? [{ id: 'details-doc-forensics', label: '📄 Document Security & Macros' }] : []),
                         ...(archiveForensics ? [{ id: 'details-archive-forensics', label: '📦 Archive & Container Forensics' }] : []),
                         ...(emailForensics ? [{ id: 'details-email-forensics', label: '📧 Email Headers & Phishing Routing' }] : []),
                         ...(pcapForensics ? [{ id: 'details-pcap-forensics', label: '🌐 Network PCAP Capture Forensics' }] : []),
@@ -1635,10 +1733,7 @@ export const Results: React.FC = () => {
 
                         { id: 'details-history', label: 'History' },
                         { id: 'details-names', label: 'Names' },
-                        ...(fileResult?.extended?.mitreAttack ? [{ id: 'details-mitre', label: 'MITRE ATT&CK Matrix' }] : []),
-                        ...(fileResult?.extended?.signatureInfo ? [{ id: 'details-signature', label: 'Signature Info' }] : []),
-                        ...(!hasSpecializedFileModule && fileResult?.extended?.exiftool && Object.keys(fileResult.extended.exiftool).length > 0 ? [{ id: 'details-exif', label: 'ExifTool Metadata' }] : []),
-                        ...(fileResult?.extended?.packers ? [{ id: 'details-packers', label: 'Packers' }] : []),
+                        ...(fileResult?.extended?.mitreAttack && fileResult.extended.mitreAttack.length > 0 ? [{ id: 'details-mitre', label: 'MITRE ATT&CK Matrix' }] : []),
                       ].map((sec) => (
                         <button
                           key={sec.id}
@@ -1666,7 +1761,7 @@ export const Results: React.FC = () => {
                 </div>
 
                 {/* Main Details Sections for Files */}
-                <div style={{ gridColumn: 'span 9', display: 'flex', flexDirection: 'column', gap: '28px' }}>
+                <div className="col-span-9" style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
 
                   {/* Magic Discrepancy Alert */}
                   {magicDiscrepancy && magicDiscrepancy.hasDiscrepancy && (
@@ -1696,9 +1791,9 @@ export const Results: React.FC = () => {
                   )}
 
                   {/* Document Content */}
-                  {isFile && (fileCategory === 'document' || fileCategory === 'generic') && (
+                  {isPdfDoc && (
                     <div id="details-doc-forensics">
-                      <DocumentForensicsCard />
+                      <DocumentForensicsCard file={uploadedFile} />
                     </div>
                   )}
 
@@ -1826,7 +1921,7 @@ export const Results: React.FC = () => {
                         <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid rgba(255,255,255,0.03)', paddingBottom: '10px' }}>
                           <div style={{ color: '#94a3b8', fontSize: '13px', fontFamily: 'var(--font-mono)' }}>First Submission</div>
                           <div style={{ color: '#cbd5e1', fontSize: '13px', fontFamily: 'var(--font-mono)' }}>
-                            {new Date(fileResult.firstSeen * 1000).toUTCString()} ({formatRelativeTime(fileResult.firstSeen)})
+                            {new Date(toEpochMs(fileResult.firstSeen)).toUTCString()} ({formatRelativeTime(fileResult.firstSeen)})
                           </div>
                         </div>
                       ) : null}
@@ -1835,7 +1930,7 @@ export const Results: React.FC = () => {
                         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                           <div style={{ color: '#94a3b8', fontSize: '13px', fontFamily: 'var(--font-mono)' }}>Last Analysis</div>
                           <div style={{ color: '#cbd5e1', fontSize: '13px', fontFamily: 'var(--font-mono)' }}>
-                            {new Date(fileResult.lastSeen * 1000).toUTCString()} ({formatRelativeTime(fileResult.lastSeen)})
+                            {new Date(toEpochMs(fileResult.lastSeen)).toUTCString()} ({formatRelativeTime(fileResult.lastSeen)})
                           </div>
                         </div>
                       ) : null}
@@ -1997,7 +2092,11 @@ export const Results: React.FC = () => {
           }}>
             {/* 1. Atlas AI Verdict & Remediation */}
             <TiltWrapper perspective={1200} maxRotation={3} scaleOnHover={1.01}>
-              <AiSummary threatData={fileResult || analysisResult || domainResult || ipResult} type={isFile ? 'file' : 'url'} />
+              <AiSummary
+                threatData={fileResult || analysisResult || domainResult || ipResult}
+                type={isFile ? 'file' : isDomainScan ? 'domain' : isIpScan ? 'ip' : 'url'}
+                onSummaryReady={setLiveAiSummary}
+              />
             </TiltWrapper>
 
             {/* 1b. Magic Discrepancy Alert */}
@@ -2008,7 +2107,7 @@ export const Results: React.FC = () => {
             {/* 2. Specialized Media & Document Forensics Engine for Files */}
               {isFile && isImage && imageForensics && (
                 <TiltWrapper perspective={1200} maxRotation={2}>
-                  <ImageForensicsCard report={imageForensics} />
+                  <ImageForensicsCard report={imageForensics} file={uploadedFile} />
                 </TiltWrapper>
               )}
 
@@ -2020,8 +2119,8 @@ export const Results: React.FC = () => {
               <AudioForensicsCard file={uploadedFile} />
             )}
 
-            {isFile && (fileCategory === 'document' || fileCategory === 'generic') && (
-              <DocumentForensicsCard />
+            {isPdfDoc && (
+              <DocumentForensicsCard file={uploadedFile} />
             )}
 
             {isFile && archiveForensics && (
@@ -2063,7 +2162,7 @@ export const Results: React.FC = () => {
 
             {/* 5. URL & Domain Specialized Modules */}
             {(isUrlScan || isDomainScan) && (
-              <CertInspectorCard domain={analysisResult?.url || domainResult?.domain || targetClean} />
+              <CertInspectorCard domain={analysisResult?.url || domainResult?.domain || targetClean} certInfo={webfoxResult?.sslCert} />
             )}
 
             {(isUrlScan || isDomainScan) && phishResult && (
