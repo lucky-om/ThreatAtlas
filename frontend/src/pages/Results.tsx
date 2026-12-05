@@ -64,7 +64,6 @@ import { MagicDiscrepancyBanner } from '../components/MagicDiscrepancyBanner';
 import { CertInspectorCard } from '../components/CertInspectorCard';
 import { ThreatFeedCard } from '../components/ThreatFeedCard';
 import { Skeleton } from '../components/SkeletonLoader';
-import { generatePdfThreatReport } from '../utils/pdfExport';
 import { addScanHistoryItem } from '../services/historyStore';
 import { getCachedItem, setCachedItem, clearCache } from '../services/cache';
 import { formatRelativeTime, formatBytes } from '../utils/sanitize';
@@ -874,6 +873,7 @@ export const Results: React.FC = () => {
         ? `VERDICT: CRITICAL / SUSPICIOUS (${score}/${total} vendors flagged malicious). Target exhibits indicators of compromise (IOC), suspicious signature patterns, or hostile communication telemetry.\n* Immediate Action: Quarantine endpoint, block SHA-256 hash/IP at firewall boundary, and inspect SIEM/EDR logs.`
         : `VERDICT: VERIFIED CLEAN (0/${total} detections). Zero security vendors flagged this ${targetCategory}.\n* Structural headers and telemetry check out cleanly. Safe to use under baseline corporate policy.`;
 
+      const { generatePdfThreatReport } = await import('../utils/pdfExport');
       await generatePdfThreatReport({
         threatData: data,
         targetType: targetCategory,
@@ -935,6 +935,7 @@ export const Results: React.FC = () => {
         title={`${displayTitle || 'Analysis'} - Threat Intelligence Report`}
         description={`Detailed threat intelligence report for ${displayTitle}. Includes engine verdicts, static analysis, and forensic metadata.`}
         path={window.location.pathname}
+        noIndex
       />
     {/* Results wrapper: scan-theme-* class applies the correct color palette */}
     <div

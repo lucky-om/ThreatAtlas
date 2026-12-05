@@ -1,14 +1,27 @@
 # ThreatAtlas
 
-ThreatAtlas is a next-generation cybersecurity platform that provides real-time threat intelligence by analyzing files, URLs, domains, and IP addresses.
-It integrates with 70+ antivirus engines, YARA rules, PhishGuard, and WebFox to deliver comprehensive security insights.
+> Free, open-source cyber threat intelligence and malware analysis platform combining 70+ antivirus engines, in-browser YARA rule scanning, PhishGuard phishing detection, WebFox infrastructure recon, multi-format digital forensics, and Atlas AI triage.
 
-## Core Capabilities
-- **File & Hash Scanning:** Fast and deep file analysis against 70+ engines.
-- **Bulk IOC Hunting:** Concurrently scan hundreds of IOCs across VirusTotal, URLhaus, and MalwareBazaar.
-- **Threat Graph:** Interactive 3D visualization of relationships between infrastructure (IPs, domains) and MITRE ATT&CK techniques.
-- **YARA Rules Engine:** Write and test custom YARA rules against file signatures.
-- **WebFox Web Scanner:** Deep phishing and infrastructure analysis.
-- **AI Telemetry:** Real-time summary and conversational AI assistant for SOC analysts.
+- **Website:** https://threatatlas.luckyverse.tech
+- **Source Code:** https://github.com/lucky-om/ThreatAtlas
+- **License:** MIT (Free for public and research use)
+- **Full Technical Reference:** https://threatatlas.luckyverse.tech/llms-full.txt
+- **XML Sitemap:** https://threatatlas.luckyverse.tech/sitemap.xml
 
-Visit https://threatatlas.luckyverse.tech for more information.
+## Core Tools & Routes
+- [Home & Scanner Hub](https://threatatlas.luckyverse.tech/): Overview of all threat analysis modules, how-to workflow, and FAQ.
+- [File Malware Scanner](https://threatatlas.luckyverse.tech/file): Hash-first lookup (SHA-256/SHA-1/MD5) up to 100 MB, cloud multi-AV scan up to 32 MB, YARA matching, and local file forensics.
+- [URL Security Scanner](https://threatatlas.luckyverse.tech/url): Real-time malicious URL detection, redirect chain analysis, HTTP response headers, and PhishGuard phishing scoring.
+- [Universal IOC Lookup](https://threatatlas.luckyverse.tech/search): Auto-detecting lookup for file hashes, IPv4/IPv6 addresses, domains, and URLs plus batch IOC triage.
+- [WebFox Recon Engine](https://threatatlas.luckyverse.tech/webscan): Live DNS records (A, AAAA, MX, TXT, NS, SOA), WHOIS/RDAP, X.509 SSL/TLS inspection, WAF fingerprinting, security headers grade, subdomains, sitemap/robots, and JS secret scanning.
+- [IP Intelligence](https://threatatlas.luckyverse.tech/ip-intelligence): Geolocation, ASN/ISP ownership, CIDR routing, passive DNS, and multi-engine IP reputation.
+- [YARA Pattern Engine](https://threatatlas.luckyverse.tech/yara): Client-side YARA signature compiler and boolean condition evaluator with built-in ransomware, Cobalt Strike, Mimikatz, and webshell rules.
+- [Bulk IOC Hunter](https://threatatlas.luckyverse.tech/ioc-hunter): Concurrent multi-indicator triage across VirusTotal, Abuse.ch URLhaus, and MalwareBazaar with CSV export.
+- [Threat Graph Visualizer](https://threatatlas.luckyverse.tech/threat-graph): Force-directed relationship mapping across contacted IPs, DNS resolutions, domains, files, and MITRE ATT&CK techniques.
+
+## Documentation & Governance
+- [About & Methodology](https://threatatlas.luckyverse.tech/about): Architecture, data sources, and threat-scoring design.
+- [Privacy Policy](https://threatatlas.luckyverse.tech/privacy): Sample handling, telemetry, retention, and GDPR rights.
+- [Terms of Service](https://threatatlas.luckyverse.tech/terms): Acceptable terms and submission licensing.
+- [Submission Rules](https://threatatlas.luckyverse.tech/rules): Supported formats, file limits, and fair-use rules.
+- [Contact & Support](https://threatatlas.luckyverse.tech/contact): False-positive disputes and security contact.

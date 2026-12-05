@@ -9,7 +9,7 @@ const FEATURES = [
   {
     icon: 'search_check',
     title: 'Multi-AV File Scanning',
-    desc: 'Submit files up to 32MB. We dynamically query VirusTotal and MalwareBazaar to cross-reference against 70+ AV engines.',
+    desc: 'Analyze files up to 100 MB via local SHA-256 hashing and deep forensics, with VirusTotal cloud scans up to 32 MB across 70+ AV engines.',
     path: '/file',
     color: 'var(--brand)',
     bg: 'var(--brand-dim)'
@@ -56,13 +56,57 @@ const FEATURES = [
   }
 ];
 
+const HOME_FAQS = [
+  {
+    question: 'What is ThreatAtlas?',
+    answer: 'ThreatAtlas is a free, open-source cyber threat intelligence platform that correlates 70+ antivirus engines, PhishGuard phishing analysis, WebFox web reconnaissance, client-side YARA scanning, digital forensics, and Atlas AI across files, URLs, domains, hashes, and IPs.'
+  },
+  {
+    question: 'What files, hashes, and targets can ThreatAtlas scan?',
+    answer: 'You can inspect executable and document files up to 100 MB (hash-first with up to 32 MB multi-engine cloud upload), MD5/SHA-1/SHA-256 hashes, URLs, domains, IPv4/IPv6 addresses, websites, and batch IOC lists.'
+  },
+  {
+    question: 'Is ThreatAtlas free and open source?',
+    answer: 'Yes. ThreatAtlas is released under the MIT license and free to use online with no registration required for web lookups, local forensics, PhishGuard, WebFox, and in-browser YARA scanning.'
+  },
+  {
+    question: 'How does ThreatAtlas protect privacy during scans?',
+    answer: 'SHA-256 hashes, image steganography checks, and YARA rules run directly in your browser. Files sent to backend forensics endpoints are deleted immediately after processing, and scan history remains strictly in local browser storage.'
+  }
+];
+
+const HOW_IT_WORKS_STEPS = [
+  {
+    step: '01',
+    name: 'Submit Indicator or Artifact',
+    text: 'Drop a file up to 100 MB, enter an MD5/SHA-1/SHA-256 hash, or paste any URL, domain, or IP address.'
+  },
+  {
+    step: '02',
+    name: 'Correlate 70+ Engines & Forensics',
+    text: 'ThreatAtlas runs hash-first VirusTotal correlation alongside WebFox DNS/TLS recon, PhishGuard scoring, YARA rules, and format forensics.'
+  },
+  {
+    step: '03',
+    name: 'Review AI Triage & Export Report',
+    text: 'Inspect vendor verdicts, MITRE ATT&CK infrastructure links in Threat Graph, Atlas AI guidance, and download a one-click PDF threat report.'
+  }
+];
+
 export const Home: React.FC = () => {
   return (
     <>
       <SEO
         title="ThreatAtlas — Threat Intelligence & Malware Analysis"
-        description="Cross-reference IPs, domains, files, and URLs against 7 integrated security engines in real-time."
+        description="Free open-source cybersecurity threat intelligence platform. Analyze files, URLs, domains, hashes, and IPs across 70+ antivirus engines, YARA rules, PhishGuard, WebFox, and Atlas AI."
+        keywords="threat intelligence platform, malware scanner, file hash checker, url phishing scanner, ip threat lookup, webfox recon, yara scanner online, threat graph, ThreatAtlas"
         path="/"
+        faq={HOME_FAQS}
+        howTo={{
+          name: 'How to Analyze Malware, URLs, Domains, and IPs with ThreatAtlas',
+          description: 'Three-step multi-engine threat intelligence and forensics workflow using ThreatAtlas.',
+          steps: HOW_IT_WORKS_STEPS.map(s => ({ name: s.name, text: s.text }))
+        }}
       />
       <div className="module-page" style={{ paddingTop: '80px', paddingBottom: '80px' }}>
         <div className="container" style={{ position: 'relative', zIndex: 10, maxWidth: '1200px', width: '100%' }}>
@@ -239,6 +283,75 @@ export const Home: React.FC = () => {
                 );
               })}
             </motion.div>
+
+            {/* How ThreatAtlas Works (AEO HowTo Section) */}
+            <section
+              aria-labelledby="how-threatatlas-works"
+              style={{ marginTop: '72px' }}
+            >
+              <div style={{ textAlign: 'center', marginBottom: '32px' }}>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', fontWeight: 700, color: 'var(--brand)', letterSpacing: '0.14em', textTransform: 'uppercase', marginBottom: '8px' }}>
+                  INVESTIGATION WORKFLOW
+                </div>
+                <h2
+                  id="how-threatatlas-works"
+                  style={{ fontFamily: 'var(--font-headline)', fontSize: 'clamp(24px, 3vw, 34px)', fontWeight: 700, color: 'var(--on-surface)', margin: 0 }}
+                >
+                  How ThreatAtlas Works
+                </h2>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '20px' }}>
+                {HOW_IT_WORKS_STEPS.map((item) => (
+                  <article
+                    key={item.step}
+                    className="glass-card"
+                    style={{ padding: '24px 26px', borderTop: '2px solid var(--border-2)' }}
+                  >
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', fontWeight: 800, color: 'var(--brand)', letterSpacing: '0.1em', marginBottom: '8px' }}>
+                      STEP {item.step}
+                    </div>
+                    <h3 style={{ fontFamily: 'var(--font-headline)', fontSize: '18px', fontWeight: 600, color: 'var(--on-surface)', margin: '0 0 8px' }}>
+                      {item.name}
+                    </h3>
+                    <p style={{ fontFamily: 'var(--font-sans)', fontSize: '14px', color: 'var(--on-surface-2)', lineHeight: 1.65, margin: 0 }}>
+                      {item.text}
+                    </p>
+                  </article>
+                ))}
+              </div>
+            </section>
+
+            {/* Frequently Asked Questions (AEO & GEO Section) */}
+            <section
+              aria-labelledby="threatatlas-faq-heading"
+              style={{ marginTop: '72px' }}
+            >
+              <div style={{ textAlign: 'center', marginBottom: '32px' }}>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', fontWeight: 700, color: 'var(--brand)', letterSpacing: '0.14em', textTransform: 'uppercase', marginBottom: '8px' }}>
+                  ANSWERS & SPECIFICATIONS
+                </div>
+                <h2
+                  id="threatatlas-faq-heading"
+                  style={{ fontFamily: 'var(--font-headline)', fontSize: 'clamp(24px, 3vw, 34px)', fontWeight: 700, color: 'var(--on-surface)', margin: 0 }}
+                >
+                  Frequently Asked Questions
+                </h2>
+              </div>
+
+              <div className="split-two-col">
+                {HOME_FAQS.map((faq) => (
+                  <article key={faq.question} className="glass-card" style={{ padding: '24px 26px' }}>
+                    <h3 style={{ fontFamily: 'var(--font-headline)', fontSize: '17px', fontWeight: 600, color: 'var(--on-surface)', margin: '0 0 10px' }}>
+                      {faq.question}
+                    </h3>
+                    <p style={{ fontFamily: 'var(--font-sans)', fontSize: '14px', color: 'var(--on-surface-2)', lineHeight: 1.68, margin: 0 }}>
+                      {faq.answer}
+                    </p>
+                  </article>
+                ))}
+              </div>
+            </section>
 
           </PageReveal>
         </div>

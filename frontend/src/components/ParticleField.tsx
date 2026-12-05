@@ -52,61 +52,71 @@ export const ParticleField: React.FC<ParticleFieldProps> = ({ count = 28 }) => {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const resize = () => {
-      canvas.width  = window.innerWidth;
+      canvas.width = window.innerWidth;
       canvas.height = window.innerHeight;
     };
     resize();
     window.addEventListener('resize', resize, { passive: true });
 
-    // Pre-spawn particles distributed vertically
+    const resetParticle = (p: Particle, width: number, height: number) => {
+      p.x = Math.random() * width;
+      p.y = height + 10;
+      p.vx = (Math.random() - 0.5) * 0.7;
+      p.vy = -(0.4 + Math.random() * 0.9);
+      p.size = 1.2 + Math.random() * 2.2;
+      p.opacity = 0.5 + Math.random() * 0.5;
+      p.life = 0;
+      p.maxLife = 140 + Math.random() * 180;
+      p.color = EMBER_COLORS[Math.floor(Math.random() * EMBER_COLORS.length)];
+    };
+
     particlesRef.current = Array.from({ length: count }, () => {
       const p = spawnParticle(canvas.width, canvas.height);
-      // Scatter existing particles at random heights initially
       p.y = Math.random() * canvas.height;
       p.life = Math.random() * p.maxLife * 0.7;
       return p;
     });
 
+    let running = true;
+
     const draw = () => {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!running) return;
+      if (!document.hidden) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      particlesRef.current = particlesRef.current.map(p => {
-        const progress = p.life / p.maxLife;
-        const opacity = p.opacity * (1 - progress) * (progress < 0.1 ? progress * 10 : 1);
+        const particles = particlesRef.current;
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+          const progress = p.life / p.maxLife;
+          const alpha = Math.max(0, p.opacity * (1 - progress) * (progress < 0.1 ? progress * 10 : 1));
+          const r = p.size * (1 - progress * 0.5);
 
-        // Draw ember particle
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, opacity);
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size * (1 - progress * 0.5), 0, Math.PI * 2);
+          // Soft outer glow + crisp ember core without per-frame gradient/object allocations
+          ctx.fillStyle = `${p.color}${(alpha * 0.22).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, r * 2.4, 0, Math.PI * 2);
+          ctx.fill();
 
-        // Glow effect
-        const grd = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size * 2.5);
-        grd.addColorStop(0, `${p.color}1)`);
-        grd.addColorStop(0.5, `${p.color}0.4)`);
-        grd.addColorStop(1, `${p.color}0)`);
-        ctx.fillStyle = grd;
-        ctx.fill();
-        ctx.restore();
+          ctx.fillStyle = `${p.color}${alpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+          ctx.fill();
 
-        // Update position
-        const newP = {
-          ...p,
-          x: p.x + p.vx + Math.sin(p.life * 0.05) * 0.3,
-          y: p.y + p.vy,
-          life: p.life + 1,
-        };
+          p.x += p.vx + Math.sin(p.life * 0.05) * 0.3;
+          p.y += p.vy;
+          p.life += 1;
 
-        // Reset particle if expired
-        if (newP.life >= newP.maxLife || newP.y < -20) {
-          return spawnParticle(canvas.width, canvas.height);
+          if (p.life >= p.maxLife || p.y < -20) {
+            resetParticle(p, canvas.width, canvas.height);
+          }
         }
-        return newP;
-      });
+      }
 
       animFrameRef.current = requestAnimationFrame(draw);
     };
@@ -114,6 +124,7 @@ export const ParticleField: React.FC<ParticleFieldProps> = ({ count = 28 }) => {
     animFrameRef.current = requestAnimationFrame(draw);
 
     return () => {
+      running = false;
       cancelAnimationFrame(animFrameRef.current);
       window.removeEventListener('resize', resize);
     };

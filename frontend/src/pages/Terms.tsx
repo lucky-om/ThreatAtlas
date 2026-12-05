@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AnimatedTitle } from '../components/AnimatedTitle';
+import { SEO } from '../components/SEO';
 
 export const Terms: React.FC = () => {
   const [activeSection, setActiveSection] = useState('acceptance');
@@ -26,6 +27,12 @@ export const Terms: React.FC = () => {
 
   return (
     <div className="module-page">
+      <SEO
+        title="Terms of Service — ThreatAtlas"
+        description="Read the ThreatAtlas Terms of Service covering authorized malware analysis, submission licensing, and acceptable platform usage."
+        path="/terms"
+        type="article"
+      />
       
       <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 0, background: 'radial-gradient(circle at 50% 20%, rgba(255, 107, 53,0.06) 0%, transparent 60%)' }} />
 

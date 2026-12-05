@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AnimatedTitle } from '../components/AnimatedTitle';
+import { SEO } from '../components/SEO';
 
 export const Privacy: React.FC = () => {
   const [activeSection, setActiveSection] = useState('scope');
@@ -26,6 +27,12 @@ export const Privacy: React.FC = () => {
 
   return (
     <div className="module-page">
+      <SEO
+        title="Privacy Policy — ThreatAtlas"
+        description="Learn how ThreatAtlas handles uploaded files, local SHA-256 hashing, ephemeral memory cleanup, and privacy rights."
+        path="/privacy"
+        type="article"
+      />
       
       <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 0, background: 'radial-gradient(circle at 50% 20%, rgba(255, 107, 53,0.06) 0%, transparent 60%)' }} />
 

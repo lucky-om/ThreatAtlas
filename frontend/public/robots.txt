@@ -1,4 +1,52 @@
+# ThreatAtlas Robots & AI Crawler Policy
+# Website: https://threatatlas.luckyverse.tech
+# LLM Context: https://threatatlas.luckyverse.tech/llms.txt
+# Extended LLM Reference: https://threatatlas.luckyverse.tech/llms-full.txt
+
 User-agent: *
 Allow: /
+Disallow: /api/
+
+User-agent: Googlebot
+Allow: /
+Disallow: /api/
+
+User-agent: Bingbot
+Allow: /
+Disallow: /api/
+
+# OpenAI Search & Assistant Bots
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /api/
+
+User-agent: ChatGPT-User
+Allow: /
+Disallow: /api/
+
+User-agent: GPTBot
+Allow: /
+Disallow: /api/
+
+# Perplexity, Anthropic, Apple & Google AI
+User-agent: PerplexityBot
+Allow: /
+Disallow: /api/
+
+User-agent: ClaudeBot
+Allow: /
+Disallow: /api/
+
+User-agent: Claude-Web
+Allow: /
+Disallow: /api/
+
+User-agent: Google-Extended
+Allow: /
+Disallow: /api/
+
+User-agent: Applebot-Extended
+Allow: /
+Disallow: /api/
 
 Sitemap: https://threatatlas.luckyverse.tech/sitemap.xml

@@ -19,7 +19,7 @@ const COLUMNS: FooterColumn[] = [
   {
     heading: 'Tools',
     links: [
-      { to: '/',       label: 'File Scanner' },
+      { to: '/file',   label: 'File Scanner' },
       { to: '/url',    label: 'URL Scanner' },
       { to: '/search', label: 'IP & Domain Lookup' },
       { to: '/yara',   label: 'YARA Pattern Engine' },
@@ -66,6 +66,8 @@ export const Footer: React.FC = () => {
                 alt="ThreatAtlas"
                 width={38}
                 height={38}
+                loading="lazy"
+                decoding="async"
                 style={{
                   borderRadius: '10px',
                   objectFit: 'cover',

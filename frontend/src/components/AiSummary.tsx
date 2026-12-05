@@ -141,6 +141,10 @@ Action: <1 sentence recommended security practice matching the ${verdict} verdic
             <img
               src="/images/ailogo.png"
               alt="Atlas"
+              width={34}
+              height={34}
+              loading="lazy"
+              decoding="async"
               style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
             />
           </div>

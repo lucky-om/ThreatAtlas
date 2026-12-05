@@ -402,6 +402,10 @@ export const AiChatbot: React.FC = () => {
             <img
               src="/images/ailogo.png"
               alt="Atlas AI"
+              width={56}
+              height={56}
+              loading="lazy"
+              decoding="async"
               style={{
                 width: '100%', height: '100%',
                 objectFit: 'contain',
@@ -438,7 +442,7 @@ export const AiChatbot: React.FC = () => {
                 border: '1px solid rgba(232, 25, 44, 0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', padding: '2px',
                 boxShadow: '0 0 12px rgba(232, 25, 44, 0.4)'
               }}>
-                <img src="/images/ailogo.png" alt="Atlas AI" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+                <img src="/images/ailogo.png" alt="Atlas AI" width={34} height={34} decoding="async" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
               </div>
               <div>
                 <div style={{ fontSize: '15px', fontWeight: 700, fontFamily: 'var(--font-headline)', color: 'var(--on-surface)' }}>

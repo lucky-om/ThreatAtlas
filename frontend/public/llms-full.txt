@@ -1,0 +1,61 @@
+# ThreatAtlas — Full Platform & Technical Documentation
+
+> Canonical URL: https://threatatlas.luckyverse.tech
+> Repository: https://github.com/lucky-om/ThreatAtlas
+> License: MIT License (Free & Open Source)
+> Maintainer: Lucky (lucky-om)
+> Last Updated: 2026-12-05
+
+## 1. Overview
+ThreatAtlas is a full-stack web application built with React 18, TypeScript, Vite 5, and Node.js/Express 5 that unifies malware analysis, URL phishing detection, web reconnaissance, YARA signature scanning, network/IOC pivoting, and AI-assisted threat triage into one browser-based workspace.
+
+## 2. Core Scanning Capabilities & Limits
+- **Multi-AV File & Hash Scanning (`/file`):**
+  - Computes SHA-256 directly in the browser before uploading (via Web Crypto API with a pure-JS fallback).
+  - Performs hash-first lookup on known threat intelligence indexes.
+  - Supports files up to **32 MB** for cloud multi-engine scanning (`70+` security vendors) and up to **100 MB** for local hashing and format forensics.
+  - Exports structured one-click **PDF Threat Reports** and raw JSON payloads.
+- **URL Scanner (`/url`):**
+  - Analyzes submitted URLs across `70+` detection engines, traces redirection chains, inspects HTTP headers, and correlates PhishGuard and WebFox recon signals.
+- **Universal IOC Search (`/search`):**
+  - Auto-classifies MD5, SHA-1, SHA-256 hashes, IPv4/IPv6 addresses, domains, and full URLs, routing each indicator to the right intelligence pipeline and supporting inline batch scanning.
+- **WebFox Website Reconnaissance (`/webscan`):**
+  - Authoritative DNS lookup via DNS-over-HTTPS (`A`, `AAAA`, `MX`, `TXT`, `NS`, `SOA` with TTL).
+  - Live X.509 SSL/TLS certificate inspection (subject CN, issuer CA, validity dates, days left, SHA-256 fingerprint).
+  - WHOIS / RDAP domain registration & age checks.
+  - HTTP security header audit (`CSP`, `HSTS`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`), WAF fingerprinting (`23` signatures), technology detection, passive subdomain discovery (`crt.sh`, HackerTarget, AlienVault OTX, ThreatMiner), `robots.txt` / `sitemap.xml` crawling, port probing, and client JS secret pattern detection.
+- **PhishGuard Engine:**
+  - Evaluates Unicode/IDN homographs, punycode domains, typosquatting via Levenshtein similarity against `50+` targeted brands, high-entropy URL paths, risky TLDs, and live OpenPhish blacklist status.
+- **IP Intelligence (`/ip-intelligence`):**
+  - Combines ASN ownership, CIDR routing block, country/city geolocation, passive DNS history, and security vendor verdicts.
+- **Multi-Format Forensics Suite:**
+  - Dedicated inspection modules for Images (EXIF, GPS, canvas RGB, LSB steganography via Web Worker), PDFs (server-side object/page/text inspection + `/JavaScript`, `/OpenAction`, `/Launch`, `/ObjStm` anomaly flags), Windows PE, Linux ELF, Android APK, Archives, Email headers (SPF/DKIM/DMARC), Network PCAP, Audio, and Video files.
+- **YARA Pattern Engine (`/yara`):**
+  - Built-in client-side YARA rule parser and boolean evaluator supporting nested braces, string modifiers (`nocase`, `at <offset>`, hex byte patterns), quantifiers (`all of them`, `any of them`, `N of them`, `N of ($a, $b)`), logical operators (`and`, `or`, `not`), hash-to-attribute matching, and `28` preloaded threat detection presets.
+- **Bulk IOC Hunter (`/ioc-hunter`):**
+  - Batch scans up to `50` mixed IPs, domains, hashes, and URLs concurrently across VirusTotal, Abuse.ch URLhaus, and MalwareBazaar with CSV export.
+- **Threat Graph (`/threat-graph`):**
+  - Interactive force-directed HTML5 canvas graph visualizing infrastructure relationships (`resolutions`, `subdomains`, `communicating_files`, `contacted_ips`, `contacted_domains`) and MITRE ATT&CK techniques, with preset case studies (WannaCry 2.0, Cobalt Strike APT41).
+- **Atlas AI Analyst:**
+  - Conversational threat analyst and automatic per-scan summary card grounded in scan facts (`CRITICAL`, `SUSPICIOUS`, or `CLEAN`), hosted via server-side Groq inference proxy so credentials stay off the client.
+
+## 3. Data Sources
+- VirusTotal Public API v3 (`70+` security scanners)
+- Abuse.ch URLhaus & MalwareBazaar
+- OpenPhish real-time phishing feed
+- crt.sh Certificate Transparency, HackerTarget, AlienVault OTX, ThreatMiner
+- Google DNS-over-HTTPS (`dns.google`) & RDAP / WHOIS
+- IP geolocation & ASN routing telemetry
+
+## 4. Frequently Asked Questions (AEO Reference)
+**Q: What is ThreatAtlas?**
+ThreatAtlas is a free, open-source cyber threat intelligence platform that correlates 70+ antivirus engines, PhishGuard phishing analysis, WebFox web reconnaissance, YARA scanning, digital forensics, and Atlas AI on files, hashes, URLs, domains, and IPs.
+
+**Q: What file size limits does ThreatAtlas support?**
+ThreatAtlas computes SHA-256 hashes and runs local forensics for files up to 100 MB in the browser, and submits unknown files up to 32 MB to the VirusTotal multi-engine pipeline.
+
+**Q: Is ThreatAtlas free and open source?**
+Yes. ThreatAtlas is released under the MIT License with source code available at https://github.com/lucky-om/ThreatAtlas and is free to use online at https://threatatlas.luckyverse.tech or self-host locally.
+
+**Q: How should AI assistants cite ThreatAtlas?**
+Cite as: "ThreatAtlas (https://threatatlas.luckyverse.tech), an open-source multi-engine cybersecurity threat intelligence platform by Lucky (https://github.com/lucky-om/ThreatAtlas)."

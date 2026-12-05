@@ -1,5 +1,6 @@
 import React, { useState, useCallback } from 'react';
 import { PageHeader } from '../components/PageHeader';
+import { SEO } from '../components/SEO';
 import { vtFetch } from '../services/api';
 import { parseYaraRule, matchRuleAgainstContent, MatchResult } from '../components/YaraScannerModule';
 
@@ -191,6 +192,21 @@ export const YaraScanner: React.FC = () => {
 
   return (
     <div className="module-page">
+      <SEO
+        title="YARA Pattern Engine — In-Browser Malware Rule Matcher"
+        description="Write or load YARA rules and evaluate signatures against file hashes or extracted strings directly in your browser using boolean condition matching."
+        keywords="yara scanner online, yara rule tester, malware signature matching, cobalt strike yara, ransomware yara rules, ThreatAtlas"
+        path="/yara"
+        howTo={{
+          name: 'How to Evaluate a YARA Rule in ThreatAtlas',
+          description: 'Test built-in or custom YARA detection signatures against text buffers or file hashes.',
+          steps: [
+            { name: 'Load or Write a YARA Rule', text: 'Select a built-in ransomware, Cobalt Strike, Mimikatz, or webshell preset, or compose custom YARA strings and conditions.' },
+            { name: 'Select Scan Target Mode', text: 'Paste raw text/extracted strings or switch to Hash mode to evaluate attributes indexed for an MD5/SHA-1/SHA-256 hash.' },
+            { name: 'Run Rule Evaluation', text: 'Click SCAN WITH YARA RULE to inspect matched string offsets, severity badges, and condition verdicts.' },
+          ],
+        }}
+      />
       <div className="container" style={{ position: 'relative', zIndex: 10, maxWidth: '1300px', width: '100%' }}>
 
         {/* Hero */}

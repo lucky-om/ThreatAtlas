@@ -6,7 +6,7 @@ import { SEO } from '../components/SEO';
 export const NotFound: React.FC = () => {
   return (
     <div className="module-page" style={{ justifyContent: 'center', alignItems: 'center', textAlign: 'center' }}>
-      <SEO title="404 — Page Not Found" description="This page does not exist on ThreatAtlas." path="/404" />
+      <SEO title="404 — Page Not Found" description="This page does not exist on ThreatAtlas." path="/404" noIndex />
 
       {/* Big 404 background text */}
       <div style={{

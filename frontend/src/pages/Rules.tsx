@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { SEO } from '../components/SEO';
 
 export const Rules: React.FC = () => {
   const [activeSection, setActiveSection] = useState('submission-rules');
@@ -21,6 +22,12 @@ export const Rules: React.FC = () => {
 
   return (
     <div className="module-page">
+      <SEO
+        title="Submission Rules & API Guidelines — ThreatAtlas"
+        description="ThreatAtlas submission standards, supported file formats up to 100 MB, malware handling rules, and API rate-limit etiquette."
+        path="/rules"
+        type="article"
+      />
       
       <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 0, background: 'radial-gradient(circle at 50% 20%, rgba(34,211,238,0.06) 0%, transparent 60%)' }} />
 

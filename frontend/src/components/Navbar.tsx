@@ -56,6 +56,7 @@ export const Navbar: React.FC = () => {
             alt="ThreatAtlas"
             width={36}
             height={36}
+            decoding="async"
             whileHover={{ scale: 1.08, rotate: -3 }}
             transition={{ type: 'spring', stiffness: 400, damping: 25 }}
             style={{
