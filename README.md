@@ -11,7 +11,6 @@
 [![Status](https://img.shields.io/badge/Status-Active-brightgreen.svg)](https://threatatlas.luckyverse.tech)
 [![Frontend](https://img.shields.io/badge/Frontend-Local-black.svg)](https://react.dev)
 [![Backend](https://img.shields.io/badge/Backend-Local-46E3B7.svg)](https://nodejs.org)
-**[🌐 Local Server → http://localhost:3002](http://localhost:3002)**
 
 </div>
 
